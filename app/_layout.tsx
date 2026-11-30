@@ -217,6 +217,7 @@ export default function RootLayout() {
           <Stack.Screen name="club/pay/[itemId]" options={{ headerShown: true, title: "Pay" }} />
           <Stack.Screen name="club/pay/manage" options={{ headerShown: true, title: "Treasurer tools" }} />
           <Stack.Screen name="club/training" options={{ headerShown: true, title: "Training" }} />
+          <Stack.Screen name="club/paddle/[id]" options={{ headerShown: true, title: "Paddle" }} />
           <Stack.Screen name="club/survey/[id]" options={{ headerShown: true, title: "Survey" }} />
           <Stack.Screen name="club/survey-edit/[id]" options={{ headerShown: true, title: "Survey" }} />
           <Stack.Screen name="club/survey-results/[id]" options={{ headerShown: true, title: "Results" }} />
