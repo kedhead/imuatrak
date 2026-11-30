@@ -17,7 +17,11 @@ import { colors, craftColor, radii, shadow, spacing, type } from "@/ui/theme";
 import { gpxUriFor, load, type StoredSession } from "@/services/storage";
 import { useSettings } from "@/services/settings";
 import { deleteSession, setSessionPublic } from "@/services/sync";
-import { emptyTotals, emptyHr } from "@/models";
+import { canActOnSession, emptyTotals, emptyHr } from "@/models";
+import type { EventWindow } from "@/models/sharedSessions";
+import { currentUser } from "@/services/auth";
+import { useClub } from "@/services/clubStore";
+import { findEventFor, getShare, shareSession, unshareSession } from "@/services/sharedSessionService";
 
 const PUBLIC_BASE_URL = "https://imuatrak.app";
 
@@ -37,6 +41,12 @@ export default function SessionDetail() {
   const [togglingPublic, setTogglingPublic] = useState(false);
   const mapRef = useRef<MapView>(null);
   const units = useSettings((s) => s.units);
+  // Share with the club (teammates see the route and stats).
+  const club = useClub((st) => st.club);
+  const members = useClub((st) => st.members);
+  const [clubShared, setClubShared] = useState(false);
+  const [clubEvent, setClubEvent] = useState<EventWindow | undefined>();
+  const [togglingClub, setTogglingClub] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -47,6 +57,24 @@ export default function SessionDetail() {
       })
       .catch(() => setStored(null));
   }, [id]);
+
+  // Whether it's already shared, and which practice it happened during.
+  const clubId = club?.id;
+  const sessionStart = stored?.session.startedAt;
+  const sessionEnd = stored?.session.endedAt;
+  useEffect(() => {
+    if (!clubId || !id || !sessionStart || !sessionEnd) return;
+    let cancelled = false;
+    void getShare(clubId, id)
+      .then((sh) => !cancelled && setClubShared(!!sh))
+      .catch(() => undefined);
+    void findEventFor(clubId, { startedAt: sessionStart, endedAt: sessionEnd })
+      .then((ev) => !cancelled && setClubEvent(ev))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [clubId, id, sessionStart, sessionEnd]);
 
   const coords: LatLng[] = useMemo(
     () => (stored?.track ?? []).map((p) => ({ latitude: p.lat, longitude: p.lon })),
@@ -97,6 +125,32 @@ export default function SessionDetail() {
       Alert.alert("Couldn't update sharing", msg);
     } finally {
       setTogglingPublic(false);
+    }
+  };
+
+  const uid = currentUser()?.uid;
+  const canShareToClub = !!club && !!uid && canActOnSession(s, uid);
+
+  const onToggleClub = async (next: boolean) => {
+    if (!club || !uid) return;
+    setTogglingClub(true);
+    try {
+      if (next) {
+        const me = members.find((m) => m.uid === uid);
+        await shareSession(
+          club.id,
+          s,
+          { uid, name: me?.displayName || currentUser()?.displayName || "Paddler", avatarUrl: me?.avatarUrl },
+          clubEvent,
+        );
+      } else {
+        await unshareSession(club.id, s.id);
+      }
+      setClubShared(next);
+    } catch (e) {
+      Alert.alert("Couldn't update", e instanceof Error ? e.message : String(e));
+    } finally {
+      setTogglingClub(false);
     }
   };
 
@@ -279,6 +333,38 @@ export default function SessionDetail() {
           </GradientCard>
         </Animated.View>
 
+        {/* Share with the club */}
+        {canShareToClub && (
+          <Animated.View entering={FadeInDown.delay(300).duration(450)}>
+            <GradientCard style={clubEvent && !clubShared ? styles.clubCardHighlight : undefined}>
+              <View style={styles.shareRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.shareTitle}>Share with {club!.name}</Text>
+                  <Text style={styles.shareSub}>
+                    {clubEvent
+                      ? `From ${clubEvent.title} · ${formatDate(clubEvent.startAt)}. Teammates see your route and stats on the practice.`
+                      : "Teammates can see your route and stats."}
+                  </Text>
+                </View>
+                <Switch
+                  value={clubShared}
+                  onValueChange={onToggleClub}
+                  disabled={togglingClub}
+                  trackColor={{ true: colors.aqua }}
+                />
+              </View>
+              {clubShared && (
+                <Button
+                  title="See it in the club"
+                  variant="outline"
+                  onPress={() => router.push(`/club/paddle/${s.id}` as never)}
+                  style={{ marginTop: spacing.md }}
+                />
+              )}
+            </GradientCard>
+          </Animated.View>
+        )}
+
         {/* Share */}
         <Animated.View entering={FadeInDown.delay(320).duration(450)}>
           <GradientCard>
@@ -352,6 +438,7 @@ const styles = StyleSheet.create({
   map: { flex: 1 },
   mapPlaceholder: { alignItems: "center", justifyContent: "center" },
   shareRow: { flexDirection: "row", alignItems: "center", gap: spacing.md },
+  clubCardHighlight: { borderWidth: 2, borderColor: colors.aqua },
   shareTitle: { fontWeight: type.weight.bold, color: colors.ink, fontSize: type.size.md },
   shareSub: { color: colors.muted, fontSize: type.size.xs, marginTop: 2 },
 });

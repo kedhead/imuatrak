@@ -437,6 +437,38 @@ service cloud.firestore {
         allow delete: if canManagePayments();
       }
 
+      // ── Shared paddles ─────────────────────────────────────────────────────
+      // A member's recorded session, copied here when they choose "Share with
+      // club" so teammates can see the route and stats. Their own session
+      // stays private under users/{uid}/sessions. Doc id = session id.
+      match /sharedSessions/{sessionId} {
+        function validShare(d) {
+          return d.keys().hasAll(["uid", "name", "craftType", "startedAt", "endedAt", "totals", "hr", "splits", "track", "sharedAt"])
+            && d.keys().hasOnly(["uid", "name", "avatarUrl", "craftType", "startedAt", "endedAt", "totals", "hr",
+                                 "splits", "track", "eventId", "eventTitle", "sharedAt"])
+            && d.name is string && d.name.size() <= 100
+            && d.craftType is string && d.craftType.size() <= 20
+            && d.startedAt is string && d.endedAt is string
+            && d.totals is map && d.hr is map
+            && d.splits is list && d.splits.size() <= 60
+            && d.track is list && d.track.size() <= 200
+            && (!("eventId" in d) || d.eventId is string)
+            && (!("eventTitle" in d) || (d.eventTitle is string && d.eventTitle.size() <= 100))
+            && d.sharedAt is string;
+        }
+        allow read: if isClubMember(clubId);
+        allow create: if isClubMember(clubId)
+          && request.resource.data.uid == request.auth.uid
+          && validShare(request.resource.data);
+        allow update: if isClubMember(clubId)
+          && resource.data.uid == request.auth.uid
+          && request.resource.data.uid == request.auth.uid
+          && validShare(request.resource.data);
+        // The paddler can stop sharing; staff can take one down.
+        allow delete: if isClubMember(clubId)
+          && (resource.data.uid == request.auth.uid || hasClubRole(clubId, ["owner", "admin", "coach"]));
+      }
+
       // ── Training log (workouts + weekly leaderboard) ──────────────────────
       // Members log their own workouts. Staff see everyone's entries (type,
       // notes); members see only their own. The leaderboard everyone sees is

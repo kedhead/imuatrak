@@ -48,6 +48,9 @@ import { Button } from "@/ui/Button";
 import { Gradient } from "@/ui/Gradient";
 import { GradientCard } from "@/ui/GradientCard";
 import { ScreenBackground } from "@/ui/ScreenBackground";
+import { SharedPaddleRow } from "@/ui/SharedPaddleRow";
+import type { SharedSession } from "@/models/sharedSessions";
+import { subscribeRecentShares } from "@/services/sharedSessionService";
 import { colors, radii, spacing, type } from "@/ui/theme";
 
 const MEDALS = ["🥇", "🥈", "🥉"];
@@ -79,6 +82,7 @@ export default function TrainingScreen() {
   const [mine, setMine] = useState<Workout[] | null>(null);
   const [team, setTeam] = useState<Workout[]>([]);
   const [logging, setLogging] = useState(false);
+  const [recentPaddles, setRecentPaddles] = useState<SharedSession[]>([]);
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
@@ -97,6 +101,10 @@ export default function TrainingScreen() {
     if (!clubId || !pro || !isStaff) return;
     return subscribeClubWorkouts(clubId, lastWeek, setTeam);
   }, [clubId, pro, isStaff, lastWeek]);
+  useEffect(() => {
+    if (!clubId || !pro) return;
+    return subscribeRecentShares(clubId, 10, setRecentPaddles);
+  }, [clubId, pro]);
 
   // People already using the log get their recorded paddles counted
   // automatically (this week and last). Others get a button, so nobody lands
@@ -241,6 +249,17 @@ export default function TrainingScreen() {
           )}
         </GradientCard>
         <Text style={styles.hint}>Ranked by workouts, then time. Everyone in the club sees this board.</Text>
+
+        <Text style={styles.section}>RECENT CLUB PADDLES</Text>
+        <GradientCard padded={false}>
+          {recentPaddles.length === 0 ? (
+            <Text style={styles.empty}>
+              Record a paddle in ImuaTrak, then turn on “Share with the club” on it, and the crew can see your route.
+            </Text>
+          ) : (
+            recentPaddles.map((p) => <SharedPaddleRow key={p.id} paddle={p} showEvent />)
+          )}
+        </GradientCard>
 
         {myRecent.length > 0 && (
           <>

@@ -60,6 +60,9 @@ import { GradientHeader } from "@/ui/GradientHeader";
 import { Pill } from "@/ui/Pill";
 import { ScreenBackground } from "@/ui/ScreenBackground";
 import { SignupSheet } from "@/ui/SignupSheet";
+import { SharedPaddleRow } from "@/ui/SharedPaddleRow";
+import type { SharedSession } from "@/models/sharedSessions";
+import { subscribeEventShares } from "@/services/sharedSessionService";
 import { colors, radii, spacing, type } from "@/ui/theme";
 import { ModalKeyboardView } from "@/ui/ModalKeyboardView";
 
@@ -164,6 +167,12 @@ function EventDetail({
   const [rsvpLoading, setRsvpLoading] = useState(false);
   const [assignTarget, setAssignTarget] = useState<{ boatIdx: number; seatIdx: number } | null>(null);
 
+  // Paddles teammates recorded during this event and shared with the club.
+  const [paddles, setPaddles] = useState<SharedSession[]>([]);
+  useEffect(() => {
+    if (!clubId || !eventId) return;
+    return subscribeEventShares(clubId, eventId, setPaddles);
+  }, [clubId, eventId]);
   const [guestModal, setGuestModal] = useState(false);
   const [guestName, setGuestName] = useState("");
 
@@ -508,6 +517,20 @@ function EventDetail({
             )}
           </GradientCard>
         </Animated.View>
+
+        {/* Paddles teammates recorded here and shared with the club */}
+        {paddles.length > 0 && (
+          <Animated.View entering={FadeInDown.delay(140).duration(400)}>
+            <Text style={styles.sectionLabel}>
+              PADDLES FROM THIS {event.type === "race" ? "RACE" : event.type === "practice" ? "PRACTICE" : "EVENT"} · {paddles.length}
+            </Text>
+            <GradientCard padded={false}>
+              {paddles.map((p) => (
+                <SharedPaddleRow key={p.id} paddle={p} />
+              ))}
+            </GradientCard>
+          </Animated.View>
+        )}
 
         {/* Sign-up sheet — potlucks, snacks, volunteer jobs */}
         <Animated.View entering={FadeInDown.delay(150).duration(400)}>
