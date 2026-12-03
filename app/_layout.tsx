@@ -145,6 +145,16 @@ export default function RootLayout() {
       const data = response.notification.request.content.data as Record<string, unknown>;
       if (typeof data?.channelId === "string") {
         router.push(`/club/chat/${data.channelId}` as never);
+      } else if (data?.screen === "event" && typeof data.eventId === "string") {
+        // "New drop-in" pushes open the practice.
+        const goEvent = () => router.push(`/club/event/${data.eventId}` as never);
+        const uid = currentUser()?.uid;
+        const clubId = typeof data.clubId === "string" ? data.clubId : null;
+        if (clubId && uid && useClub.getState().club?.id !== clubId) {
+          void useClub.getState().setActiveClub(clubId, uid).then(goEvent, goEvent);
+        } else {
+          goEvent();
+        }
       } else if (data?.screen === "payments" || data?.screen === "training") {
         // Payments ("to confirm" / "confirmed") and the Sunday training nudge.
         const goPay = () =>
@@ -225,6 +235,7 @@ export default function RootLayout() {
           <Stack.Screen name="club/invite" options={{ headerShown: true, title: "Invite Members" }} />
           <Stack.Screen name="club/admin/bulk-schedule" options={{ headerShown: true, title: "Bulk Schedule" }} />
           <Stack.Screen name="club/admin/channels" options={{ headerShown: true, title: "Manage Channels" }} />
+          <Stack.Screen name="club/admin/drop-ins" options={{ headerShown: true, title: "Drop-in guests" }} />
           <Stack.Screen name="club/channels" options={{ headerShown: false }} />
           <Stack.Screen name="club/chat/[channelId]" options={{ headerShown: true, title: "" }} />
           <Stack.Screen name="club/chat" options={{ headerShown: true, title: "Club Chat" }} />

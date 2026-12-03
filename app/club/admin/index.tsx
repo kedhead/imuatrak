@@ -333,6 +333,13 @@ export default function ClubAdminScreen() {
         </Pressable>
 
         {/* Payments */}
+        <Text style={styles.sectionLabel}>DROP-IN GUESTS</Text>
+        <Pressable style={styles.inviteBtn} onPress={() => router.push("/club/admin/drop-ins" as never)}>
+          <Ionicons name="walk-outline" size={18} color={colors.blue} />
+          <Text style={styles.inviteBtnText}>Drop-in sign-ups, waiver & codes</Text>
+          <Ionicons name="chevron-forward" size={16} color={colors.muted} style={{ marginLeft: "auto" }} />
+        </Pressable>
+
         <Text style={styles.sectionLabel}>DUES & STORE</Text>
         <Pressable style={styles.inviteBtn} onPress={() => router.push("/club/pay/manage" as never)}>
           <Ionicons name="card-outline" size={18} color={colors.blue} />

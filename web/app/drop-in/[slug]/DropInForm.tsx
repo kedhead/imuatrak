@@ -1,0 +1,292 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { getFunctions, httpsCallable } from "firebase/functions";
+import { firebaseApp } from "@/lib/firebase";
+import { formatMoney, PAY_METHOD_INFO, payLink, payMethodName, type PayMethod, type PayMethodKind } from "@/lib/payments";
+
+interface Practice {
+  id: string;
+  title: string;
+  startAt: string;
+  endAt: string;
+  location?: string;
+  meetTime?: string;
+  meetLocation?: string;
+  spotsLeft?: number;
+}
+
+interface PageData {
+  club: { id: string; name: string; logoUrl?: string };
+  feeCents: number;
+  waiverText: string;
+  hasCodes: boolean;
+  payMethods: Pick<PayMethod, "kind" | "handle" | "url" | "qrUrl" | "instructions" | "label">[];
+  practices: Practice[];
+}
+
+interface Confirmation {
+  eventTitle: string;
+  startAt: string;
+  feeStatus: "pending" | "waived";
+  feeCents: number;
+}
+
+const fns = () => getFunctions(firebaseApp);
+
+function when(iso: string, opts: Intl.DateTimeFormatOptions) {
+  return new Date(iso).toLocaleString(undefined, opts);
+}
+
+function errorMessage(e: unknown): string {
+  const m = (e as { message?: string })?.message ?? "";
+  // Callable errors arrive as "message" already written for the guest.
+  return m && !/internal/i.test(m) ? m : "Something went wrong. Please try again.";
+}
+
+export default function DropInForm({ club }: { club: string }) {
+  const [page, setPage] = useState<PageData | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [eventId, setEventId] = useState<string>("");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [experience, setExperience] = useState("");
+  const [agreed, setAgreed] = useState(false);
+  const [waiverName, setWaiverName] = useState("");
+  const [code, setCode] = useState("");
+  const [payMethod, setPayMethod] = useState<string>("");
+  const [website, setWebsite] = useState(""); // honeypot
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [done, setDone] = useState<Confirmation | null>(null);
+
+  useEffect(() => {
+    httpsCallable<{ club: string }, PageData>(fns(), "getDropInPage")({ club })
+      .then((r) => setPage(r.data))
+      .catch((e) => setLoadError(errorMessage(e)));
+  }, [club]);
+
+  const practice = page?.practices.find((p) => p.id === eventId);
+  const feeDue = !!page && page.feeCents > 0 && !code.trim();
+  const methods = useMemo(() => {
+    const list = (page?.payMethods ?? []).map((m) => ({ id: m.kind as string, label: payMethodName(m as PayMethod), emoji: PAY_METHOD_INFO[m.kind as PayMethodKind]?.emoji ?? "💳" }));
+    return [...list, { id: "cash", label: "Cash at practice", emoji: "💵" }];
+  }, [page]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!eventId) return setError("Pick a practice.");
+    if (feeDue && !payMethod) return setError("Choose how you'll pay the drop-in fee, or enter a partner code.");
+    setSubmitting(true);
+    try {
+      const r = await httpsCallable<Record<string, unknown>, Confirmation & { ok: boolean }>(fns(), "submitDropIn")({
+        club,
+        eventId,
+        name,
+        email,
+        phone,
+        experience,
+        waiverName,
+        agreed,
+        code: code.trim(),
+        payMethod: feeDue ? payMethod : "",
+        website,
+      });
+      setDone(r.data);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <Shell>
+        <div className="card" style={{ textAlign: "center", padding: 32 }}>
+          <div style={{ fontSize: 40 }}>🛶</div>
+          <p style={{ margin: "8px 0 0" }}>{loadError}</p>
+        </div>
+      </Shell>
+    );
+  }
+  if (!page) return <Shell><p className="muted">Loading…</p></Shell>;
+
+  if (done) {
+    const p = page.practices.find((x) => x.id === eventId);
+    const method = page.payMethods.find((m) => m.kind === payMethod);
+    const memo = `Drop-in ${when(done.startAt, { month: "short", day: "numeric" })} – ${name.trim()}`;
+    const link = method ? payLink(method as PayMethod, done.feeCents, memo) : null;
+    return (
+      <Shell club={page.club}>
+        <div className="card" style={{ borderTop: "4px solid var(--success)" }}>
+          <div style={{ fontSize: 36 }}>🤙</div>
+          <h2 style={{ margin: "6px 0" }}>You&apos;re signed up!</h2>
+          <p style={{ margin: 0 }}>
+            <strong>{done.eventTitle}</strong>
+            <br />
+            {when(done.startAt, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}
+          </p>
+          {p?.location && <p className="muted" style={{ margin: "6px 0 0" }}>📍 {p.location}</p>}
+          {(p?.meetTime || p?.meetLocation) && (
+            <p className="muted" style={{ margin: "4px 0 0" }}>Meet {[p.meetTime, p.meetLocation].filter(Boolean).join(" at ")}</p>
+          )}
+        </div>
+
+        <div className="card" style={{ marginTop: 12 }}>
+          {done.feeStatus === "waived" ? (
+            <p style={{ margin: 0 }}>{done.feeCents === 0 && code ? "Your partner code worked: no drop-in fee. ✅" : "No drop-in fee. ✅"}</p>
+          ) : payMethod === "cash" ? (
+            <p style={{ margin: 0 }}>Bring <strong>{formatMoney(done.feeCents)} cash</strong> to practice.</p>
+          ) : method ? (
+            <div style={{ display: "grid", gap: 10 }}>
+              <p style={{ margin: 0 }}>
+                Please pay the <strong>{formatMoney(done.feeCents)}</strong> drop-in fee with {payMethodName(method as PayMethod)}:
+              </p>
+              {method.handle && (
+                <div style={{ display: "flex", gap: 8, alignItems: "center", background: "var(--panel)", borderRadius: 8, padding: "8px 12px" }}>
+                  <strong style={{ flex: 1, wordBreak: "break-all", userSelect: "all" }}>{method.handle}</strong>
+                  <button className="btn" style={{ fontSize: 13, padding: "6px 12px" }} onClick={() => void navigator.clipboard.writeText(method.handle!)}>Copy</button>
+                </div>
+              )}
+              {method.instructions && <p className="muted" style={{ margin: 0 }}>{method.instructions}</p>}
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              {method.qrUrl && <img src={method.qrUrl} alt="Payment QR code" style={{ width: 180, height: 180, objectFit: "contain", background: "#fff", borderRadius: 8 }} />}
+              {link && (
+                <a href={link} target="_blank" rel="noopener noreferrer" className="btn" style={{ textAlign: "center" }}>
+                  Open {payMethodName(method as PayMethod)} · {formatMoney(done.feeCents)}
+                </a>
+              )}
+              <p className="muted" style={{ margin: 0, fontSize: 13 }}>Memo: <span style={{ userSelect: "all" }}>{memo}</span></p>
+            </div>
+          ) : (
+            <p style={{ margin: 0 }}>The club will tell you how to pay the {formatMoney(done.feeCents)} drop-in fee.</p>
+          )}
+        </div>
+        <p className="muted" style={{ fontSize: 13, textAlign: "center", marginTop: 16 }}>
+          See you on the water. Questions? Reply to whoever shared this link with you.
+        </p>
+      </Shell>
+    );
+  }
+
+  return (
+    <Shell club={page.club}>
+      <form onSubmit={submit} style={{ display: "grid", gap: 16 }}>
+        <section className="card">
+          <h2 style={h2}>1 · Pick a practice</h2>
+          {page.practices.length === 0 ? (
+            <p className="muted" style={{ margin: 0 }}>No practices are scheduled in the next few weeks. Check back soon!</p>
+          ) : (
+            <div style={{ display: "grid", gap: 8 }}>
+              {page.practices.map((p) => {
+                const full = p.spotsLeft === 0;
+                const on = eventId === p.id;
+                return (
+                  <label
+                    key={p.id}
+                    style={{
+                      display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 12px", borderRadius: 10, cursor: full ? "default" : "pointer",
+                      border: `2px solid ${on ? "var(--aqua)" : "var(--line)"}`, opacity: full ? 0.5 : 1,
+                    }}
+                  >
+                    <input type="radio" name="practice" value={p.id} disabled={full} checked={on} onChange={() => setEventId(p.id)} style={{ marginTop: 4 }} />
+                    <span style={{ flex: 1 }}>
+                      <strong>{when(p.startAt, { weekday: "short", month: "short", day: "numeric" })}</strong> · {when(p.startAt, { hour: "numeric", minute: "2-digit" })}
+                      <br />
+                      <span className="muted" style={{ fontSize: 14 }}>
+                        {p.title}
+                        {p.location ? ` · 📍 ${p.location}` : ""}
+                        {p.meetTime ? ` · meet ${p.meetTime}` : ""}
+                      </span>
+                    </span>
+                    {typeof p.spotsLeft === "number" && (
+                      <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{full ? "Full" : `${p.spotsLeft} spot${p.spotsLeft === 1 ? "" : "s"} left`}</span>
+                    )}
+                  </label>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="card" style={{ display: "grid", gap: 10 }}>
+          <h2 style={h2}>2 · About you</h2>
+          <input style={inp} required maxLength={80} placeholder="Full name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+          <input style={inp} type="email" maxLength={120} placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" />
+          <input style={inp} type="tel" maxLength={30} placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" />
+          <span className="muted" style={{ fontSize: 12, marginTop: -4 }}>Email or phone, so the club can reach you.</span>
+          <textarea style={{ ...inp, minHeight: 70 }} maxLength={300} placeholder="Paddling experience (e.g. new to outrigger, OC1 for 2 years, raced V6)" value={experience} onChange={(e) => setExperience(e.target.value)} />
+          {/* Honeypot: hidden from people, filled by bots. */}
+          <input tabIndex={-1} autoComplete="off" aria-hidden="true" value={website} onChange={(e) => setWebsite(e.target.value)} style={{ position: "absolute", left: -10000, width: 1, height: 1, opacity: 0 }} name="website" />
+        </section>
+
+        <section className="card" style={{ display: "grid", gap: 10 }}>
+          <h2 style={h2}>3 · Waiver</h2>
+          <div style={{ maxHeight: 240, overflowY: "auto", whiteSpace: "pre-wrap", fontSize: 14, lineHeight: 1.6, background: "var(--panel)", borderRadius: 8, padding: 12 }}>
+            {page.waiverText || "No waiver text."}
+          </div>
+          <label style={{ display: "flex", gap: 8, alignItems: "flex-start", fontSize: 15 }}>
+            <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} style={{ marginTop: 4 }} />
+            I have read and agree to the waiver above.
+          </label>
+          <input style={inp} maxLength={80} placeholder="Type your full name to sign" value={waiverName} onChange={(e) => setWaiverName(e.target.value)} />
+        </section>
+
+        {page.feeCents > 0 && (
+          <section className="card" style={{ display: "grid", gap: 10 }}>
+            <h2 style={h2}>4 · Drop-in fee: {formatMoney(page.feeCents)}</h2>
+            {page.hasCodes && (
+              <>
+                <input style={inp} maxLength={40} placeholder="Partner code (optional)" value={code} onChange={(e) => setCode(e.target.value)} autoCapitalize="characters" />
+                <span className="muted" style={{ fontSize: 12, marginTop: -4 }}>Have a code from a partner club? Enter it to skip the fee.</span>
+              </>
+            )}
+            {feeDue && (
+              <div style={{ display: "grid", gap: 6 }}>
+                <span style={{ fontWeight: 700, fontSize: 14 }}>How will you pay?</span>
+                {methods.map((m) => (
+                  <label key={m.id} style={{ display: "flex", gap: 8, alignItems: "center", padding: "8px 10px", borderRadius: 8, cursor: "pointer", border: `1.5px solid ${payMethod === m.id ? "var(--aqua)" : "var(--line)"}` }}>
+                    <input type="radio" name="pay" checked={payMethod === m.id} onChange={() => setPayMethod(m.id)} />
+                    {m.emoji} {m.label}
+                  </label>
+                ))}
+                <span className="muted" style={{ fontSize: 12 }}>You&apos;ll see payment details after signing up.</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {error && <div className="card" style={{ borderLeft: "4px solid var(--danger)" }}>{error}</div>}
+        <button type="submit" className="btn" disabled={submitting || page.practices.length === 0} style={{ fontSize: 16, padding: "14px 18px", opacity: submitting ? 0.6 : 1 }}>
+          {submitting ? "Signing up…" : practice ? `Sign up for ${when(practice.startAt, { weekday: "short", month: "short", day: "numeric" })}` : "Sign up"}
+        </button>
+        <p className="muted" style={{ fontSize: 12, textAlign: "center", margin: 0 }}>
+          Your details go only to {page.club.name}&apos;s coaches and treasurer.
+        </p>
+      </form>
+    </Shell>
+  );
+}
+
+function Shell({ children, club }: { children: React.ReactNode; club?: PageData["club"] }) {
+  return (
+    <main className="container" style={{ maxWidth: 620, paddingTop: 32, paddingBottom: 80 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {club?.logoUrl && <img src={club.logoUrl} alt="" style={{ width: 56, height: 56, borderRadius: "50%", objectFit: "cover", border: "2px solid var(--line)" }} />}
+        <div>
+          <div className="muted" style={{ fontSize: 12, fontWeight: 800, letterSpacing: 1.2 }}>DROP IN FOR A PRACTICE</div>
+          <h1 style={{ margin: 0, fontSize: 26, fontWeight: 800 }}>{club?.name ?? "Guest paddlers"}</h1>
+        </div>
+      </div>
+      {children}
+    </main>
+  );
+}
+
+const h2: React.CSSProperties = { margin: "0 0 10px", fontSize: 16, fontWeight: 800 };
+const inp: React.CSSProperties = { width: "100%", padding: "11px 12px", borderRadius: 10, border: "1px solid var(--line)", background: "var(--bg)", color: "var(--ink)", fontSize: 16, fontFamily: "inherit" };

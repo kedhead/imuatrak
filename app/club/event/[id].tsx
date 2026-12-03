@@ -61,6 +61,8 @@ import { Pill } from "@/ui/Pill";
 import { ScreenBackground } from "@/ui/ScreenBackground";
 import { SignupSheet } from "@/ui/SignupSheet";
 import { SharedPaddleRow } from "@/ui/SharedPaddleRow";
+import { DropInGuests } from "@/ui/DropInGuests";
+import { subscribeDropInCount } from "@/services/dropInService";
 import type { SharedSession } from "@/models/sharedSessions";
 import { subscribeEventShares } from "@/services/sharedSessionService";
 import { colors, radii, spacing, type } from "@/ui/theme";
@@ -166,6 +168,13 @@ function EventDetail({
   const [loading, setLoading] = useState(true);
   const [rsvpLoading, setRsvpLoading] = useState(false);
   const [assignTarget, setAssignTarget] = useState<{ boatIdx: number; seatIdx: number } | null>(null);
+
+  // Guests who signed up on the public drop-in page.
+  const [dropInCount, setDropInCount] = useState(0);
+  useEffect(() => {
+    if (!clubId || !eventId) return;
+    return subscribeDropInCount(clubId, eventId, setDropInCount);
+  }, [clubId, eventId]);
 
   // Paddles teammates recorded during this event and shared with the club.
   const [paddles, setPaddles] = useState<SharedSession[]>([]);
@@ -468,6 +477,12 @@ function EventDetail({
                 <Text style={[styles.statCount, { color: colors.muted }]}>{maybeCount}</Text>
                 <Text style={styles.statLabel}>Maybe</Text>
               </View>
+              {dropInCount > 0 && (
+                <View style={styles.statCard}>
+                  <Text style={[styles.statCount, { color: colors.sunset }]}>{dropInCount}</Text>
+                  <Text style={styles.statLabel}>Drop-ins</Text>
+                </View>
+              )}
             </View>
             {(goingCount > 0 || maybeUids.length > 0) && (
               <View style={styles.rosterWrap}>
@@ -517,6 +532,19 @@ function EventDetail({
             )}
           </GradientCard>
         </Animated.View>
+
+        {/* Drop-in guests from the public sign-up page (staff + treasurer) */}
+        {me && (isAdmin || members.find((m) => m.uid === me.uid)?.treasurer) && dropInCount > 0 && (
+          <Animated.View entering={FadeInDown.delay(130).duration(400)}>
+            <DropInGuests
+              clubId={clubId}
+              eventId={eventId}
+              myUid={me.uid}
+              canRemove={isAdmin}
+              sectionLabelStyle={styles.sectionLabel}
+            />
+          </Animated.View>
+        )}
 
         {/* Paddles teammates recorded here and shared with the club */}
         {paddles.length > 0 && (

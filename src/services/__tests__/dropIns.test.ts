@@ -1,0 +1,93 @@
+import {
+  checkCode,
+  checkDropInInput,
+  normalizeCode,
+  openPractices,
+  shortName,
+} from "../../../firebase/functions/src/dropIns";
+
+const now = new Date("2026-12-03T18:00:00Z");
+
+describe("partner codes", () => {
+  const codes = [
+    { code: "KUI2026", label: "Kui" },
+    { code: "hazell", expiresAt: "2026-12-01T00:00:00Z" },
+    { code: "JIM", maxUses: 2, uses: 2 },
+    { code: "TEN", maxUses: 10, uses: 3 },
+  ];
+  it("normalizes case and spaces", () => {
+    expect(normalizeCode(" kui 2026 ")).toBe("KUI2026");
+  });
+  it("accepts a valid code", () => {
+    expect(checkCode(codes, "kui2026", now)).toEqual({ ok: true, index: 0 });
+    expect(checkCode(codes, "ten", now)).toEqual({ ok: true, index: 3 });
+  });
+  it("rejects unknown, expired and used-up codes", () => {
+    expect(checkCode(codes, "nope", now)).toEqual({ ok: false, reason: "unknown" });
+    expect(checkCode(codes, "", now)).toEqual({ ok: false, reason: "unknown" });
+    expect(checkCode(codes, "HAZELL", now)).toEqual({ ok: false, reason: "expired" });
+    expect(checkCode(codes, "jim", now)).toEqual({ ok: false, reason: "used_up" });
+  });
+});
+
+describe("checkDropInInput", () => {
+  const good = {
+    eventId: "p1",
+    name: "  Jane   Doe ",
+    email: "jane@example.com",
+    experience: "OC1 for 2 years",
+    waiverName: "Jane Doe",
+    agreed: true,
+    payMethod: "venmo",
+  };
+  it("tidies a good sign-up", () => {
+    const r = checkDropInInput(good, 2000);
+    expect(r).toEqual({
+      ok: true,
+      value: { eventId: "p1", name: "Jane Doe", email: "jane@example.com", experience: "OC1 for 2 years", waiverName: "Jane Doe", payMethod: "venmo" },
+    });
+  });
+  it("needs a way to reach them", () => {
+    expect(checkDropInInput({ ...good, email: "" }, 2000)).toMatchObject({ ok: false });
+    expect(checkDropInInput({ ...good, email: "", phone: "808-555-1234" }, 2000)).toMatchObject({ ok: true });
+    expect(checkDropInInput({ ...good, email: "not-an-email" }, 2000)).toMatchObject({ ok: false });
+  });
+  it("requires the waiver", () => {
+    expect(checkDropInInput({ ...good, agreed: false }, 2000)).toMatchObject({ ok: false, message: expect.stringContaining("waiver") });
+    expect(checkDropInInput({ ...good, agreed: "true" }, 2000)).toMatchObject({ ok: false });
+    expect(checkDropInInput({ ...good, waiverName: " " }, 2000)).toMatchObject({ ok: false });
+  });
+  it("asks how they'll pay unless there's a code or no fee", () => {
+    expect(checkDropInInput({ ...good, payMethod: "" }, 2000)).toMatchObject({ ok: false });
+    expect(checkDropInInput({ ...good, payMethod: "bitcoin" }, 2000)).toMatchObject({ ok: false });
+    const withCode = checkDropInInput({ ...good, payMethod: "", code: "KUI2026" }, 2000);
+    expect(withCode).toMatchObject({ ok: true, value: { code: "KUI2026" } });
+    expect(withCode.ok && "payMethod" in withCode.value).toBe(false);
+    expect(checkDropInInput({ ...good, payMethod: "" }, 0)).toMatchObject({ ok: true });
+  });
+});
+
+describe("openPractices", () => {
+  const ev = (id: string, type: string, startAt: string, endAt: string) => ({ id, type, startAt, endAt });
+  it("lists upcoming practices within the window, soonest first", () => {
+    const list = openPractices(
+      [
+        ev("later", "practice", "2026-12-12T17:00:00Z", "2026-12-12T19:00:00Z"),
+        ev("now", "practice", "2026-12-03T17:00:00Z", "2026-12-03T19:00:00Z"), // in progress
+        ev("past", "practice", "2026-12-01T17:00:00Z", "2026-12-01T19:00:00Z"),
+        ev("party", "social", "2026-12-05T17:00:00Z", "2026-12-05T19:00:00Z"),
+        ev("far", "practice", "2027-02-01T17:00:00Z", "2027-02-01T19:00:00Z"),
+      ],
+      now,
+    );
+    expect(list.map((e) => e.id)).toEqual(["now", "later"]);
+  });
+});
+
+describe("shortName", () => {
+  it("shortens to first name and last initial", () => {
+    expect(shortName("Jane Mae Doe")).toBe("Jane D.");
+    expect(shortName("Kui")).toBe("Kui");
+    expect(shortName("  ")).toBe("A guest");
+  });
+});
