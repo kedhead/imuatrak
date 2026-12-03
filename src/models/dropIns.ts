@@ -92,3 +92,28 @@ export function codeState(c: PartnerCode, now: Date = new Date()): "active" | "e
   if (typeof c.maxUses === "number" && (c.uses ?? 0) >= c.maxUses) return "used_up";
   return "active";
 }
+
+/** The drop-in form for embedding in a club's own website. */
+export function dropInEmbedLink(club: { id: string; slug?: string }): string {
+  return `https://imuatrak.app/embed/drop-in/${encodeURIComponent(club.slug || club.id)}`;
+}
+
+/**
+ * HTML a club pastes into its website builder's "Embed / HTML" block: the
+ * form in an iframe, plus a few lines that resize the iframe to fit (the form
+ * reports its height) and scroll it into view after a sign-up. Only messages
+ * from imuatrak.app are trusted.
+ */
+export function dropInEmbedCode(club: { id: string; slug?: string }): string {
+  return [
+    `<iframe id="imuatrak-dropin" src="${dropInEmbedLink(club)}" title="Drop in for a practice" style="width:100%;min-height:900px;border:0;" loading="lazy"></iframe>`,
+    `<script>`,
+    `window.addEventListener("message", function (e) {`,
+    `  if (e.origin !== "https://imuatrak.app" || !e.data || e.data.source !== "imuatrak") return;`,
+    `  var f = document.getElementById("imuatrak-dropin");`,
+    `  if (e.data.type === "imuatrak:height") f.style.height = e.data.height + "px";`,
+    `  if (e.data.type === "imuatrak:scrollTop") f.scrollIntoView({ behavior: "smooth", block: "start" });`,
+    `});`,
+    `</script>`,
+  ].join("\n");
+}

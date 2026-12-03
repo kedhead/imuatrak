@@ -1,4 +1,4 @@
-import { codeState, dropInFeeLabel, dropInLink, normalizeCode } from "../dropIns";
+import { codeState, dropInEmbedCode, dropInEmbedLink, dropInFeeLabel, dropInLink, normalizeCode } from "../dropIns";
 import { normalizeCode as serverNormalize } from "../../../firebase/functions/src/dropIns";
 
 describe("drop-in helpers", () => {
@@ -20,5 +20,12 @@ describe("drop-in helpers", () => {
     expect(codeState({ code: "A" }, now)).toBe("active");
     expect(codeState({ code: "A", expiresAt: "2026-12-01T00:00:00Z" }, now)).toBe("expired");
     expect(codeState({ code: "A", maxUses: 3, uses: 3 }, now)).toBe("used_up");
+  });
+  it("builds embed code that only trusts imuatrak.app", () => {
+    expect(dropInEmbedLink({ id: "abc", slug: "9th-island" })).toBe("https://imuatrak.app/embed/drop-in/9th-island");
+    const html = dropInEmbedCode({ id: "abc", slug: "9th-island" });
+    expect(html).toContain('src="https://imuatrak.app/embed/drop-in/9th-island"');
+    expect(html).toContain('e.origin !== "https://imuatrak.app"');
+    expect(html).toContain("imuatrak:height");
   });
 });

@@ -9,6 +9,7 @@ import {
   DEFAULT_DROPIN_SETTINGS,
   DROPIN_CODES_MAX,
   DROPIN_WAIVER_MAX,
+  dropInEmbedCode,
   dropInLink,
   normalizeCode,
   type DropInSettings,
@@ -140,6 +141,31 @@ export default function DropInSettingsScreen() {
               <Text style={styles.smallBtnText}>Share</Text>
             </Pressable>
           </View>
+        </GradientCard>
+
+        <GradientCard padded>
+          <Text style={styles.title}>Put it on your club website</Text>
+          <Text style={styles.help}>
+            Paste this into your website builder's “Embed” or “HTML” block (Wix, Squarespace, WordPress, Google Sites…).
+            The form appears inside your page, without ImuaTrak's header, and resizes itself to fit.
+          </Text>
+          <View style={styles.linkBtns}>
+            <Pressable
+              style={styles.smallBtn}
+              onPress={async () => {
+                await Clipboard.setStringAsync(dropInEmbedCode(club));
+                Alert.alert("Embed code copied", "Paste it into an Embed/HTML block on your website. Or email it to whoever runs your site.");
+              }}
+            >
+              <Ionicons name="code-slash-outline" size={16} color={colors.ocean} />
+              <Text style={styles.smallBtnText}>Copy embed code</Text>
+            </Pressable>
+            <Pressable style={styles.smallBtn} onPress={() => void Share.share({ message: dropInEmbedCode(club) })}>
+              <Ionicons name="share-outline" size={16} color={colors.ocean} />
+              <Text style={styles.smallBtnText}>Send it</Text>
+            </Pressable>
+          </View>
+          <Text style={styles.help}>Add ?theme=dark to the address in the code if your site has a dark background.</Text>
         </GradientCard>
 
         <GradientCard padded>

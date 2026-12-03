@@ -44,7 +44,13 @@ function errorMessage(e: unknown): string {
   return m && !/internal/i.test(m) ? m : "Something went wrong. Please try again.";
 }
 
-export default function DropInForm({ club }: { club: string }) {
+/** Tell the page embedding us (if any) something, e.g. our height. */
+function postToParent(msg: Record<string, unknown>) {
+  if (typeof window === "undefined" || window.parent === window) return;
+  window.parent.postMessage({ source: "imuatrak", ...msg }, "*");
+}
+
+export default function DropInForm({ club, embedded = false }: { club: string; embedded?: boolean }) {
   const [page, setPage] = useState<PageData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [eventId, setEventId] = useState<string>("");
@@ -66,6 +72,17 @@ export default function DropInForm({ club }: { club: string }) {
       .then((r) => setPage(r.data))
       .catch((e) => setLoadError(errorMessage(e)));
   }, [club]);
+
+  // Embedded: report our height whenever it changes, so the club's page can
+  // size the iframe to fit (no inner scrollbar, no blank space).
+  useEffect(() => {
+    if (!embedded) return;
+    const send = () => postToParent({ type: "imuatrak:height", height: Math.ceil(document.documentElement.scrollHeight) });
+    send();
+    const ro = new ResizeObserver(send);
+    ro.observe(document.body);
+    return () => ro.disconnect();
+  }, [embedded]);
 
   const practice = page?.practices.find((p) => p.id === eventId);
   const feeDue = !!page && page.feeCents > 0 && !code.trim();
@@ -96,6 +113,8 @@ export default function DropInForm({ club }: { club: string }) {
       });
       setDone(r.data);
       window.scrollTo({ top: 0, behavior: "smooth" });
+      // Inside an iframe, ask the club's page to bring the confirmation into view.
+      if (embedded) postToParent({ type: "imuatrak:scrollTop" });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -105,7 +124,7 @@ export default function DropInForm({ club }: { club: string }) {
 
   if (loadError) {
     return (
-      <Shell>
+      <Shell embedded={embedded}>
         <div className="card" style={{ textAlign: "center", padding: 32 }}>
           <div style={{ fontSize: 40 }}>🛶</div>
           <p style={{ margin: "8px 0 0" }}>{loadError}</p>
@@ -113,7 +132,7 @@ export default function DropInForm({ club }: { club: string }) {
       </Shell>
     );
   }
-  if (!page) return <Shell><p className="muted">Loading…</p></Shell>;
+  if (!page) return <Shell embedded={embedded}><p className="muted">Loading…</p></Shell>;
 
   if (done) {
     const p = page.practices.find((x) => x.id === eventId);
@@ -121,7 +140,7 @@ export default function DropInForm({ club }: { club: string }) {
     const memo = `Drop-in ${when(done.startAt, { month: "short", day: "numeric" })} – ${name.trim()}`;
     const link = method ? payLink(method as PayMethod, done.feeCents, memo) : null;
     return (
-      <Shell club={page.club}>
+      <Shell club={page.club} embedded={embedded}>
         <div className="card" style={{ borderTop: "4px solid var(--success)" }}>
           <div style={{ fontSize: 36 }}>🤙</div>
           <h2 style={{ margin: "6px 0" }}>You&apos;re signed up!</h2>
@@ -174,7 +193,7 @@ export default function DropInForm({ club }: { club: string }) {
   }
 
   return (
-    <Shell club={page.club}>
+    <Shell club={page.club} embedded={embedded}>
       <form onSubmit={submit} style={{ display: "grid", gap: 16 }}>
         <section className="card">
           <h2 style={h2}>1 · Pick a practice</h2>
@@ -272,9 +291,9 @@ export default function DropInForm({ club }: { club: string }) {
   );
 }
 
-function Shell({ children, club }: { children: React.ReactNode; club?: PageData["club"] }) {
+function Shell({ children, club, embedded = false }: { children: React.ReactNode; club?: PageData["club"]; embedded?: boolean }) {
   return (
-    <main className="container" style={{ maxWidth: 620, paddingTop: 32, paddingBottom: 80 }}>
+    <main className="container" style={{ maxWidth: 620, paddingTop: embedded ? 12 : 32, paddingBottom: embedded ? 16 : 80 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 20 }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
         {club?.logoUrl && <img src={club.logoUrl} alt="" style={{ width: 56, height: 56, borderRadius: "50%", objectFit: "cover", border: "2px solid var(--line)" }} />}
