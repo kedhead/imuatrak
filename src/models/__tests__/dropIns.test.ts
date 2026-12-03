@@ -5,9 +5,8 @@ describe("drop-in helpers", () => {
   it("normalizes codes exactly like the server", () => {
     for (const c of [" kui 2026", "Hazell", "jim-1", "  "]) expect(normalizeCode(c)).toBe(serverNormalize(c));
   });
-  it("builds the public link from slug or id", () => {
-    expect(dropInLink({ id: "abc", slug: "9th-island" })).toBe("https://imuatrak.app/drop-in/9th-island");
-    expect(dropInLink({ id: "abc" })).toBe("https://imuatrak.app/drop-in/abc");
+  it("always links by club ID, never the (non-unique) slug", () => {
+    expect(dropInLink({ id: "Tfdc1aX0u0eYc1xHnvrU", slug: "test" } as { id: string })).toBe("https://imuatrak.app/drop-in/Tfdc1aX0u0eYc1xHnvrU");
   });
   it("labels fees", () => {
     expect(dropInFeeLabel({ feeStatus: "waived", feeCents: 0, code: "KUI2026" })).toBe("Waived · KUI2026");
@@ -22,9 +21,9 @@ describe("drop-in helpers", () => {
     expect(codeState({ code: "A", maxUses: 3, uses: 3 }, now)).toBe("used_up");
   });
   it("builds embed code that only trusts imuatrak.app", () => {
-    expect(dropInEmbedLink({ id: "abc", slug: "9th-island" })).toBe("https://imuatrak.app/embed/drop-in/9th-island");
-    const html = dropInEmbedCode({ id: "abc", slug: "9th-island" });
-    expect(html).toContain('src="https://imuatrak.app/embed/drop-in/9th-island"');
+    expect(dropInEmbedLink({ id: "abc" })).toBe("https://imuatrak.app/embed/drop-in/abc");
+    const html = dropInEmbedCode({ id: "abc" });
+    expect(html).toContain('src="https://imuatrak.app/embed/drop-in/abc"');
     expect(html).toContain('e.origin !== "https://imuatrak.app"');
     expect(html).toContain("imuatrak:height");
   });
