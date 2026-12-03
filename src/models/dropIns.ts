@@ -63,9 +63,14 @@ export function normalizeCode(code: string): string {
   return code.trim().replace(/\s+/g, "").toUpperCase();
 }
 
-/** The public sign-up link for a club. */
-export function dropInLink(club: { id: string; slug?: string }): string {
-  return `https://imuatrak.app/drop-in/${encodeURIComponent(club.slug || club.id)}`;
+/**
+ * The public sign-up link for a club. Always the club ID: slugs aren't
+ * unique (and some clubs still carry a placeholder like "test"), so a slug
+ * link could open the wrong club. Join links and the calendar feed use the ID
+ * for the same reason; the page still accepts old slug links.
+ */
+export function dropInLink(club: { id: string }): string {
+  return `https://imuatrak.app/drop-in/${encodeURIComponent(club.id)}`;
 }
 
 const METHOD_NAMES: Record<string, string> = {
@@ -94,8 +99,8 @@ export function codeState(c: PartnerCode, now: Date = new Date()): "active" | "e
 }
 
 /** The drop-in form for embedding in a club's own website. */
-export function dropInEmbedLink(club: { id: string; slug?: string }): string {
-  return `https://imuatrak.app/embed/drop-in/${encodeURIComponent(club.slug || club.id)}`;
+export function dropInEmbedLink(club: { id: string }): string {
+  return `https://imuatrak.app/embed/drop-in/${encodeURIComponent(club.id)}`;
 }
 
 /**
@@ -104,7 +109,7 @@ export function dropInEmbedLink(club: { id: string; slug?: string }): string {
  * reports its height) and scroll it into view after a sign-up. Only messages
  * from imuatrak.app are trusted.
  */
-export function dropInEmbedCode(club: { id: string; slug?: string }): string {
+export function dropInEmbedCode(club: { id: string }): string {
   return [
     `<iframe id="imuatrak-dropin" src="${dropInEmbedLink(club)}" title="Drop in for a practice" style="width:100%;min-height:900px;border:0;" loading="lazy"></iframe>`,
     `<script>`,
