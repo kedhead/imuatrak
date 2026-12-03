@@ -6,6 +6,8 @@ import { useAuth } from "@/lib/auth";
 import { getUserClub, getClubEvents, getClubMembers, createClubEvent, updateClubEvent, bulkCreateClubEvents, deleteClubEvent, rsvpClubEvent } from "@/lib/firebase";
 import type { ClubEvent, ClubMember, EventType, MemberRole, RsvpStatus } from "@/lib/clubTypes";
 import { SignupSheet } from "@/components/SignupSheet";
+import { subscribeRecentShares, type SharedSession } from "@/lib/sharedSessions";
+import { formatDuration, formatKm, formatPace } from "@/lib/format";
 
 const TYPE_COLOR: Record<EventType, string> = {
   practice: "var(--blue-bright)",
@@ -26,6 +28,8 @@ export default function EventsPage() {
   const [tab, setTab] = useState<"list" | "single" | "bulk">("list");
   const [editingEvent, setEditingEvent] = useState<ClubEvent | null>(null);
   const [members, setMembers] = useState<ClubMember[]>([]);
+  // Shared paddles, grouped by the event they were recorded during.
+  const [shared, setShared] = useState<SharedSession[]>([]);
   // Events whose sign-up sheet is expanded. Opened via ?event=… deep links too.
   const [sheetsOpen, setSheetsOpen] = useState<Set<string>>(new Set());
   const toggleSheet = (id: string) =>
@@ -56,6 +60,17 @@ export default function EventsPage() {
     });
   }, [user]);
 
+  useEffect(() => {
+    if (!clubId) return;
+    return subscribeRecentShares(clubId, 200, setShared);
+  }, [clubId]);
+  const paddlesByEvent = useMemo(() => {
+    const m = new Map<string, SharedSession[]>();
+    for (const p of shared) if (p.eventId) m.set(p.eventId, [...(m.get(p.eventId) ?? []), p]);
+    for (const list of m.values()) list.sort((a, b) => (b.totals?.distanceMeters ?? 0) - (a.totals?.distanceMeters ?? 0));
+    return m;
+  }, [shared]);
+
   const reload = (id: string) => getClubEvents(id).then(setEvents);
 
   const handleDelete = async (id: string, title: string) => {
@@ -85,9 +100,35 @@ export default function EventsPage() {
   const myName = members.find((m) => m.uid === user?.uid)?.displayName ?? user?.displayName ?? "A member";
   const renderSheet = (eventId: string) =>
     clubId && user ? (
-      <SignupSheet clubId={clubId} eventId={eventId} uid={user.uid} myName={myName} isStaff={canManage} members={members} />
+      <>
+        {(paddlesByEvent.get(eventId)?.length ?? 0) > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 1.2, color: "var(--muted)", marginBottom: 6 }}>
+              PADDLES FROM THIS EVENT
+            </div>
+            {paddlesByEvent.get(eventId)!.map((p) => (
+              <Link
+                key={p.id}
+                href={`/dashboard/club/paddles/${p.id}`}
+                style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "8px 0", borderTop: "1px solid var(--line)", color: "inherit", textDecoration: "none", fontSize: 14 }}
+              >
+                <span><strong>{p.name}</strong> <span className="muted">· {p.craftType}</span></span>
+                <span className="muted" style={{ whiteSpace: "nowrap" }}>
+                  {formatKm(p.totals?.distanceMeters ?? 0)} km · {formatDuration(p.totals?.durationSec ?? 0)} · {formatPace(p.totals?.avgPaceSecPerKm ?? 0)} →
+                </span>
+              </Link>
+            ))}
+          </div>
+        )}
+        <SignupSheet clubId={clubId} eventId={eventId} uid={user.uid} myName={myName} isStaff={canManage} members={members} />
+      </>
     ) : null;
-  const sheetProps = { sheetsOpen, onToggleSheet: toggleSheet, renderSheet };
+  const sheetProps = {
+    sheetsOpen,
+    onToggleSheet: toggleSheet,
+    renderSheet,
+    paddleCount: (eventId: string) => paddlesByEvent.get(eventId)?.length ?? 0,
+  };
 
   return (
     <main className="container" style={{ paddingBottom: 80 }}>
@@ -166,8 +207,10 @@ const RSVP_OPTIONS: { status: RsvpStatus; label: string; color: string }[] = [
 ];
 
 function EventSection({
-  title, events, canManage, onDelete, onEdit, muted, uid, onRsvp, sheetsOpen, onToggleSheet, renderSheet,
+  title, events, canManage, onDelete, onEdit, muted, uid, onRsvp, sheetsOpen, onToggleSheet, renderSheet, paddleCount,
 }: {
+  /** Shared paddles recorded during each event. */
+  paddleCount: (eventId: string) => number;
   sheetsOpen: Set<string>;
   onToggleSheet: (eventId: string) => void;
   renderSheet: (eventId: string) => React.ReactNode;
@@ -223,6 +266,18 @@ function EventSection({
                         </button>
                       );
                     })}
+                    {paddleCount(e.id) > 0 && (
+                      <button
+                        onClick={() => onToggleSheet(e.id)}
+                        style={{
+                          fontSize: 12, padding: "4px 12px", borderRadius: 20, cursor: "pointer", fontWeight: 700,
+                          border: "1px solid var(--aqua)", background: "color-mix(in srgb, var(--aqua) 14%, transparent)",
+                          color: "var(--aqua)", marginLeft: "auto",
+                        }}
+                      >
+                        🛶 {paddleCount(e.id)} paddle{paddleCount(e.id) === 1 ? "" : "s"}
+                      </button>
+                    )}
                     <button
                       onClick={() => onToggleSheet(e.id)}
                       style={{
@@ -230,7 +285,7 @@ function EventSection({
                         border: `1px solid ${sheetsOpen.has(e.id) ? "var(--aqua)" : "var(--line)"}`,
                         background: "transparent",
                         color: sheetsOpen.has(e.id) ? "var(--aqua)" : "var(--muted)",
-                        marginLeft: "auto",
+                        marginLeft: paddleCount(e.id) > 0 ? 0 : "auto",
                       }}
                     >
                       📝 Sign-up sheet {sheetsOpen.has(e.id) ? "▴" : "▾"}

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth";
-import { deleteUserSession, getSessionGpxUrl, getUserSession, setSessionPublic } from "@/lib/firebase";
+import { deleteUserSession, getClubMembers, getSessionGpxUrl, getUserClub, getUserSession, setSessionPublic } from "@/lib/firebase";
+import { findEventFor, getShare, shareSession, unshareSession, type EventWindow } from "@/lib/sharedSessions";
 import {
   formatDate,
   formatTime,
@@ -31,6 +32,12 @@ export default function DashboardSessionPage() {
   const [copied, setCopied] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [downloadingGpx, setDownloadingGpx] = useState(false);
+  // Share with the club: teammates see the route and stats.
+  const [club, setClub] = useState<{ id: string; name: string } | null>(null);
+  const [me, setMe] = useState<{ name: string; avatarUrl?: string } | null>(null);
+  const [clubShared, setClubShared] = useState(false);
+  const [clubEvent, setClubEvent] = useState<EventWindow | undefined>();
+  const [togglingClub, setTogglingClub] = useState(false);
 
   useEffect(() => {
     if (!loading && !user) router.replace("/login");
@@ -42,6 +49,43 @@ export default function DashboardSessionPage() {
       .then(setSession)
       .finally(() => setFetching(false));
   }, [user, id]);
+
+  useEffect(() => {
+    if (!user || !session) return;
+    let cancelled = false;
+    void getUserClub(user.uid).then(async (r) => {
+      if (!r || cancelled) return;
+      setClub({ id: r.club.id, name: r.club.name });
+      const [members, shared, ev] = await Promise.all([
+        getClubMembers(r.club.id).catch(() => []),
+        getShare(r.club.id, session.id).catch(() => null),
+        findEventFor(r.club.id, session).catch(() => undefined),
+      ]);
+      if (cancelled) return;
+      const m = members.find((x) => x.uid === user.uid);
+      setMe({ name: m?.displayName ?? user.displayName ?? "Paddler", avatarUrl: m?.avatarUrl });
+      setClubShared(!!shared);
+      setClubEvent(ev);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, session]);
+
+  const handleClubToggle = async () => {
+    if (!user || !session || !club || !me || togglingClub) return;
+    const next = !clubShared;
+    setTogglingClub(true);
+    try {
+      if (next) await shareSession(club.id, session, { uid: user.uid, ...me }, clubEvent);
+      else await unshareSession(club.id, session.id);
+      setClubShared(next);
+    } catch {
+      alert("Couldn't update club sharing. Please try again.");
+    } finally {
+      setTogglingClub(false);
+    }
+  };
 
   const handleToggle = async () => {
     if (!user || !session || toggling) return;
@@ -163,6 +207,31 @@ export default function DashboardSessionPage() {
 
         {/* Sharing controls + GPX download */}
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          {club && (
+            <button
+              onClick={() => void handleClubToggle()}
+              disabled={togglingClub || !me}
+              title={clubEvent ? `From ${clubEvent.title}` : undefined}
+              style={{
+                fontSize: 13,
+                padding: "8px 16px",
+                borderRadius: 10,
+                border: `1px solid ${clubShared ? "var(--aqua)" : clubEvent ? "var(--aqua)" : "var(--line)"}`,
+                background: clubShared ? "color-mix(in srgb, var(--aqua) 18%, transparent)" : "transparent",
+                color: clubShared ? "var(--aqua)" : "var(--ink)",
+                cursor: togglingClub ? "default" : "pointer",
+                opacity: togglingClub ? 0.6 : 1,
+                fontWeight: 700,
+              }}
+            >
+              {clubShared ? `🛶 Shared with ${club.name}` : `🛶 Share with ${club.name}`}
+            </button>
+          )}
+          {club && clubShared && (
+            <Link href={`/dashboard/club/paddles/${session.id}`} style={{ fontSize: 13, color: "var(--blue-bright)", fontWeight: 700 }}>
+              View in club →
+            </Link>
+          )}
           <button
             onClick={handleToggle}
             disabled={toggling}
@@ -223,6 +292,17 @@ export default function DashboardSessionPage() {
           )}
         </div>
       </div>
+
+      {club && clubEvent && !clubShared && (
+        <div className="card" style={{ marginBottom: 16, borderLeft: "4px solid var(--aqua)", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+          <span>
+            This was during <strong>{clubEvent.title}</strong> ({formatDate(clubEvent.startAt)}). Share it so the crew can see it on the practice.
+          </span>
+          <button className="btn" style={{ fontSize: 13, padding: "8px 16px" }} onClick={() => void handleClubToggle()} disabled={togglingClub || !me}>
+            Share with {club.name}
+          </button>
+        </div>
+      )}
 
       {/* Map */}
       <div
