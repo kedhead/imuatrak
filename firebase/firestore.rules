@@ -437,6 +437,47 @@ service cloud.firestore {
         allow delete: if canManagePayments();
       }
 
+      // ── Drop-in guests ─────────────────────────────────────────────────────
+      // Guests sign up on the public page via the getDropInPage/submitDropIn
+      // functions (Admin SDK); nothing here lets a client create a sign-up.
+      function canSeeDropIns() {
+        return isClubMember(clubId) && (
+          getClubMember(clubId).role in ["owner", "admin", "coach"]
+          || getClubMember(clubId).get("treasurer", false) == true);
+      }
+
+      // Fee, waiver, per-practice cap and partner codes. Codes must never be
+      // world-readable, which is why this isn't on the public club doc.
+      match /settings/dropIns {
+        allow read: if canSeeDropIns();
+        allow write: if hasClubRole(clubId, ["owner", "admin"])
+          && request.resource.data.keys().hasOnly(["enabled", "feeCents", "waiverText", "maxPerPractice", "codes", "updatedAt"])
+          && request.resource.data.enabled is bool
+          && request.resource.data.feeCents is int
+          && request.resource.data.feeCents >= 0 && request.resource.data.feeCents <= 50000
+          && request.resource.data.waiverText is string && request.resource.data.waiverText.size() <= 8000
+          && (!("maxPerPractice" in request.resource.data)
+              || (request.resource.data.maxPerPractice is int && request.resource.data.maxPerPractice >= 1))
+          && request.resource.data.codes is list && request.resource.data.codes.size() <= 50;
+      }
+
+      match /dropIns/{dropInId} {
+        allow read: if canSeeDropIns();
+        allow create: if false;
+        // Staff and the treasurer record the fee arriving; nothing else changes.
+        allow update: if canSeeDropIns()
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(["feeStatus", "confirmedAt", "confirmedBy"])
+          && request.resource.data.feeStatus in ["pending", "paid", "waived"];
+        allow delete: if hasClubRole(clubId, ["owner", "admin", "coach"]);
+      }
+
+      // Guests per practice, kept by the functions for the cap.
+      match /dropInCounts/{eventId} {
+        allow read: if isClubMember(clubId);
+        allow write: if false;
+      }
+
       // ── Shared paddles ─────────────────────────────────────────────────────
       // A member's recorded session, copied here when they choose "Share with
       // club" so teammates can see the route and stats. Their own session

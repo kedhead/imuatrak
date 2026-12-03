@@ -8,6 +8,14 @@ import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { onDocumentCreated, onDocumentDeleted, onDocumentWritten } from "firebase-functions/v2/firestore";
 import { payPushFor, soldDeltas, type OrderSnapshot } from "./payOrders";
 import { weekStart, workoutDeltas, type WorkoutSnapshot } from "./workouts";
+import {
+  checkCode,
+  checkDropInInput,
+  CODE_MESSAGES,
+  openPractices,
+  shortName,
+  type DropInSettings,
+} from "./dropIns";
 import { chunkPushMessages } from "./pushChunks";
 import {
   GroupChatInputError,
@@ -2546,3 +2554,237 @@ export const remindWorkoutLogs = onSchedule(
     }
   },
 );
+
+// ---------------------------------------------------------------------------
+// Drop-in guests: the public page imuatrak.app/drop-in/<club> lets a guest
+// paddler sign up for a practice without an account. Guests can't write to
+// Firestore themselves, so both calls run here, unauthenticated, and check
+// everything server-side: the club takes drop-ins, the practice is real and
+// upcoming, the per-practice cap, the waiver, and partner codes (which live
+// in clubs/{id}/settings/dropIns, readable only by staff).
+// ---------------------------------------------------------------------------
+
+async function clubByIdOrSlug(
+  db: FirebaseFirestore.Firestore,
+  idOrSlug: unknown,
+): Promise<FirebaseFirestore.DocumentSnapshot | null> {
+  if (typeof idOrSlug !== "string" || !idOrSlug || idOrSlug.length > 100 || idOrSlug.includes("/")) return null;
+  const byId = await db.doc(`clubs/${idOrSlug}`).get();
+  if (byId.exists) return byId;
+  const bySlug = await db.collection("clubs").where("slug", "==", idOrSlug).limit(1).get();
+  return bySlug.empty ? null : bySlug.docs[0]!;
+}
+
+async function dropInSettingsFor(
+  db: FirebaseFirestore.Firestore,
+  clubId: string,
+): Promise<DropInSettings | null> {
+  const snap = await db.doc(`clubs/${clubId}/settings/dropIns`).get();
+  const s = snap.data() as Partial<DropInSettings> | undefined;
+  if (!s?.enabled) return null;
+  return {
+    enabled: true,
+    feeCents: Number.isInteger(s.feeCents) && s.feeCents! > 0 ? s.feeCents! : 0,
+    waiverText: typeof s.waiverText === "string" ? s.waiverText : "",
+    ...(Number.isInteger(s.maxPerPractice) && s.maxPerPractice! > 0 ? { maxPerPractice: s.maxPerPractice } : {}),
+    codes: Array.isArray(s.codes) ? s.codes : [],
+  };
+}
+
+/** Everything the public drop-in page shows. Never returns partner codes. */
+export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
+  const db = getFirestore();
+  const club = await clubByIdOrSlug(db, (request.data ?? {}).club);
+  if (!club) throw new HttpsError("not-found", "Club not found");
+  const settings = await dropInSettingsFor(db, club.id);
+  if (!settings) throw new HttpsError("failed-precondition", "This club isn't taking drop-in sign-ups right now.");
+
+  const now = new Date();
+  const eventsSnap = await db
+    .collection(`clubs/${club.id}/events`)
+    .where("startAt", ">=", new Date(now.getTime() - 6 * 3_600_000).toISOString())
+    .orderBy("startAt")
+    .limit(40)
+    .get();
+  type Ev = {
+    id: string;
+    title?: string;
+    type?: string;
+    startAt?: string;
+    endAt?: string;
+    location?: { name?: string };
+    meetTime?: string;
+    meetLocation?: string;
+  };
+  const practices = openPractices(
+    eventsSnap.docs.map((d) => ({ ...(d.data() as Omit<Ev, "id">), id: d.id })),
+    now,
+  ).slice(0, 12);
+
+  const counts = settings.maxPerPractice
+    ? await db.getAll(...practices.map((p) => db.doc(`clubs/${club.id}/dropInCounts/${p.id}`)))
+    : [];
+
+  const methodsSnap = await db.collection(`clubs/${club.id}/payMethods`).get();
+  const methods = methodsSnap.docs
+    .map((d) => d.data() as { kind?: string; handle?: string; url?: string; qrUrl?: string; instructions?: string; label?: string; order?: number })
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    .map((m) => ({
+      kind: m.kind ?? "other",
+      ...(m.handle ? { handle: m.handle } : {}),
+      ...(m.url ? { url: m.url } : {}),
+      ...(m.qrUrl ? { qrUrl: m.qrUrl } : {}),
+      ...(m.instructions ? { instructions: m.instructions } : {}),
+      ...(m.label ? { label: m.label } : {}),
+    }));
+
+  const c = club.data() as { name?: string; logoUrl?: string; slug?: string };
+  return {
+    club: { id: club.id, name: c.name ?? "Club", ...(c.logoUrl ? { logoUrl: c.logoUrl } : {}) },
+    feeCents: settings.feeCents,
+    waiverText: settings.waiverText,
+    hasCodes: settings.codes.length > 0,
+    payMethods: methods,
+    practices: practices.map((p, i) => {
+      const taken = (counts[i]?.data() as { count?: number } | undefined)?.count ?? 0;
+      return {
+        id: p.id,
+        title: p.title ?? "Practice",
+        startAt: p.startAt,
+        endAt: p.endAt,
+        ...(p.location?.name ? { location: p.location.name } : {}),
+        ...(p.meetTime ? { meetTime: p.meetTime } : {}),
+        ...(p.meetLocation ? { meetLocation: p.meetLocation } : {}),
+        ...(settings.maxPerPractice ? { spotsLeft: Math.max(0, settings.maxPerPractice - taken) } : {}),
+      };
+    }),
+  };
+});
+
+/** A guest's sign-up. Confirmed straight away; staff are notified. */
+export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
+  const data = (request.data ?? {}) as Record<string, unknown>;
+  // Honeypot: a hidden field people never fill. Bots do; tell them it worked.
+  if (typeof data.website === "string" && data.website.trim()) return { ok: true };
+
+  const db = getFirestore();
+  const club = await clubByIdOrSlug(db, data.club);
+  if (!club) throw new HttpsError("not-found", "Club not found");
+  const settingsRef = db.doc(`clubs/${club.id}/settings/dropIns`);
+  const settings = await dropInSettingsFor(db, club.id);
+  if (!settings) throw new HttpsError("failed-precondition", "This club isn't taking drop-in sign-ups right now.");
+
+  const input = checkDropInInput(data, settings.feeCents);
+  if (!input.ok) throw new HttpsError("invalid-argument", input.message);
+  const v = input.value;
+
+  const eventRef = db.doc(`clubs/${club.id}/events/${v.eventId}`);
+  const countRef = db.doc(`clubs/${club.id}/dropInCounts/${v.eventId}`);
+  const dropInRef = db.collection(`clubs/${club.id}/dropIns`).doc();
+  const now = new Date();
+
+  const result = await db.runTransaction(async (tx) => {
+    const [eventSnap, countSnap, settingsSnap] = await Promise.all([tx.get(eventRef), tx.get(countRef), tx.get(settingsRef)]);
+    const ev = eventSnap.data() as { title?: string; type?: string; startAt?: string; endAt?: string } | undefined;
+    if (!ev || openPractices([ev], now, 60).length === 0) {
+      throw new HttpsError("failed-precondition", "That practice isn't open for drop-ins any more. Pick another one.");
+    }
+    const taken = (countSnap.data() as { count?: number } | undefined)?.count ?? 0;
+    if (settings.maxPerPractice && taken >= settings.maxPerPractice) {
+      throw new HttpsError("resource-exhausted", "That practice is full for drop-ins. Pick another one.");
+    }
+
+    // Re-read codes inside the transaction so use limits can't be overrun.
+    const codes = ((settingsSnap.data() as { codes?: DropInSettings["codes"] } | undefined)?.codes ?? []).slice();
+    let waivedBy: { code: string; label?: string } | null = null;
+    if (v.code) {
+      const check = checkCode(codes, v.code, now);
+      if (!check.ok) throw new HttpsError("invalid-argument", CODE_MESSAGES[check.reason]);
+      const c = codes[check.index]!;
+      codes[check.index] = { ...c, uses: (c.uses ?? 0) + 1 };
+      waivedBy = { code: c.code, ...(c.label ? { label: c.label } : {}) };
+      tx.update(settingsRef, { codes });
+    }
+
+    const feeStatus = waivedBy || settings.feeCents === 0 ? "waived" : "pending";
+    tx.set(dropInRef, {
+      eventId: v.eventId,
+      eventTitle: ev.title ?? "Practice",
+      eventStartAt: ev.startAt,
+      name: v.name,
+      ...(v.email ? { email: v.email } : {}),
+      ...(v.phone ? { phone: v.phone } : {}),
+      experience: v.experience,
+      waiverName: v.waiverName,
+      waiverAgreedAt: now.toISOString(),
+      // The exact text they agreed to, in case the club edits it later.
+      waiverText: settings.waiverText.slice(0, 8000),
+      feeCents: feeStatus === "waived" ? 0 : settings.feeCents,
+      feeStatus,
+      ...(v.payMethod ? { payMethod: v.payMethod } : {}),
+      ...(waivedBy ? { code: waivedBy.code, ...(waivedBy.label ? { codeLabel: waivedBy.label } : {}) } : {}),
+      createdAt: now.toISOString(),
+    });
+    tx.set(countRef, { count: FieldValue.increment(1) }, { merge: true });
+    return { eventTitle: ev.title ?? "Practice", startAt: ev.startAt ?? "", feeStatus, waivedBy };
+  });
+
+  // Let the coaches and treasurer know. Best-effort: the sign-up already stands.
+  try {
+    const members = db.collection(`clubs/${club.id}/members`);
+    const [staff, treasurers] = await Promise.all([
+      members.where("role", "in", ["owner", "admin", "coach"]).get(),
+      members.where("treasurer", "==", true).get(),
+    ]);
+    const uids = [...new Set([...staff.docs, ...treasurers.docs].map((d) => d.id))];
+    const when = new Date(result.startAt).toLocaleDateString("en-US", {
+      weekday: "short",
+      month: "short",
+      day: "numeric",
+      timeZone: "Pacific/Honolulu",
+    });
+    const fee =
+      result.feeStatus === "waived"
+        ? result.waivedBy
+          ? ` · code ${result.waivedBy.code}`
+          : ""
+        : ` · $${(settings.feeCents / 100).toFixed(settings.feeCents % 100 ? 2 : 0)} ${v.payMethod === "cash" ? "cash at practice" : "to confirm"}`;
+    const messages: ExpoPushMessage[] = [];
+    const owners: string[] = [];
+    for (const uid of uids) {
+      const userSnap = await db.doc(`users/${uid}`).get();
+      const tokens = expoTokensFrom(userSnap.data()) ?? (await legacyExpoTokens(db, uid));
+      if (tokens.length === 0) continue;
+      messages.push({
+        to: tokens,
+        title: "🛶 New drop-in",
+        body: `${shortName(v.name)} for ${result.eventTitle} (${when})${fee}`,
+        sound: "default",
+        priority: "high",
+        data: { screen: "event", clubId: club.id, eventId: v.eventId },
+      });
+      owners.push(uid);
+    }
+    if (messages.length) await sendExpoPush(db, messages, owners);
+  } catch (e) {
+    console.error("drop-in push failed", e);
+  }
+
+  return {
+    ok: true,
+    eventTitle: result.eventTitle,
+    startAt: result.startAt,
+    feeStatus: result.feeStatus,
+    feeCents: result.feeStatus === "waived" ? 0 : settings.feeCents,
+  };
+});
+
+/** Keep the per-practice count right when staff remove a drop-in. */
+export const onDropInDeleted = onDocumentDeleted("clubs/{clubId}/dropIns/{dropInId}", async (event) => {
+  const eventId = (event.data?.data() as { eventId?: string } | undefined)?.eventId;
+  if (!eventId) return;
+  await getFirestore()
+    .doc(`clubs/${event.params.clubId}/dropInCounts/${eventId}`)
+    .set({ count: FieldValue.increment(-1) }, { merge: true })
+    .catch(() => undefined);
+});

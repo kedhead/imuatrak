@@ -62,6 +62,9 @@ export default function NavBar() {
     router.push("/");
   };
 
+  // Embedded pages (iframed into a club's own website) show no ImuaTrak chrome.
+  if (pathname?.startsWith("/embed/")) return null;
+
   return (
     <nav className="navbar">
       <Link href="/" className="navbar-logo">
