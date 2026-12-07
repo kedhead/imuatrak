@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { firebaseApp } from "@/lib/firebase";
+import { groupByWeek } from "@/lib/dropInWeeks";
 import { formatMoney, PAY_METHOD_INFO, payLink, payMethodName, type PayMethod, type PayMethodKind } from "@/lib/payments";
 
 interface Practice {
@@ -194,41 +195,13 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
 
   return (
     <Shell club={page.club} embedded={embedded}>
-      <form onSubmit={submit} style={{ display: "grid", gap: 16 }}>
+      <form onSubmit={submit} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
         <section className="card">
           <h2 style={h2}>1 · Pick a practice</h2>
           {page.practices.length === 0 ? (
             <p className="muted" style={{ margin: 0 }}>No practices are scheduled in the next two months. Check back soon!</p>
           ) : (
-            <div style={{ display: "grid", gap: 8 }}>
-              {page.practices.map((p) => {
-                const full = p.spotsLeft === 0;
-                const on = eventId === p.id;
-                return (
-                  <label
-                    key={p.id}
-                    style={{
-                      display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 12px", borderRadius: 10, cursor: full ? "default" : "pointer",
-                      border: `2px solid ${on ? "var(--aqua)" : "var(--line)"}`, opacity: full ? 0.5 : 1,
-                    }}
-                  >
-                    <input type="radio" name="practice" value={p.id} disabled={full} checked={on} onChange={() => setEventId(p.id)} style={{ marginTop: 4 }} />
-                    <span style={{ flex: 1 }}>
-                      <strong>{when(p.startAt, { weekday: "short", month: "short", day: "numeric" })}</strong> · {when(p.startAt, { hour: "numeric", minute: "2-digit" })}
-                      <br />
-                      <span className="muted" style={{ fontSize: 14 }}>
-                        {p.title}
-                        {p.location ? ` · 📍 ${p.location}` : ""}
-                        {p.meetTime ? ` · meet ${p.meetTime}` : ""}
-                      </span>
-                    </span>
-                    {typeof p.spotsLeft === "number" && (
-                      <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{full ? "Full" : `${p.spotsLeft} spot${p.spotsLeft === 1 ? "" : "s"} left`}</span>
-                    )}
-                  </label>
-                );
-              })}
-            </div>
+            <PracticePicker practices={page.practices} selected={eventId} onSelect={setEventId} />
           )}
         </section>
 
@@ -288,6 +261,107 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
         </p>
       </form>
     </Shell>
+  );
+}
+
+/**
+ * Practices one week per page. Swipe sideways on a phone (native scroll
+ * snapping), or use the arrows; a single week shows as a plain list.
+ */
+function PracticePicker({ practices, selected, onSelect }: { practices: Practice[]; selected: string; onSelect: (id: string) => void }) {
+  const weeks = useMemo(() => groupByWeek(practices), [practices]);
+  const track = useRef<HTMLDivElement>(null);
+  const [index, setIndex] = useState(0);
+
+  const goTo = (i: number) => {
+    const el = track.current;
+    if (!el) return;
+    const next = Math.max(0, Math.min(weeks.length - 1, i));
+    el.scrollTo({ left: next * el.clientWidth, behavior: "smooth" });
+    setIndex(next);
+  };
+
+  const onScroll = () => {
+    const el = track.current;
+    if (el && el.clientWidth) setIndex(Math.round(el.scrollLeft / el.clientWidth));
+  };
+
+  if (weeks.length <= 1) {
+    return <div style={{ display: "grid", gap: 8 }}>{practices.map((p) => <PracticeRow key={p.id} p={p} on={selected === p.id} onSelect={onSelect} />)}</div>;
+  }
+
+  const week = weeks[index] ?? weeks[0]!;
+  const last = week.items[week.items.length - 1]!;
+  const range = `${when(week.items[0]!.startAt, { month: "short", day: "numeric" })}${week.items.length > 1 ? ` – ${when(last.startAt, { month: "short", day: "numeric" })}` : ""}`;
+  const arrow = (disabled: boolean): React.CSSProperties => ({
+    width: 36, height: 36, borderRadius: "50%", border: "1px solid var(--line)", background: "var(--bg)", color: "var(--ink)",
+    fontSize: 20, lineHeight: 1, cursor: disabled ? "default" : "pointer", opacity: disabled ? 0.3 : 1, flexShrink: 0,
+  });
+
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+        <button type="button" aria-label="Previous week" style={arrow(index === 0)} disabled={index === 0} onClick={() => goTo(index - 1)}>‹</button>
+        <div style={{ flex: 1, textAlign: "center" }} aria-live="polite">
+          <strong>{week.label}</strong>
+          <div className="muted" style={{ fontSize: 13 }}>{range}</div>
+        </div>
+        <button type="button" aria-label="Next week" style={arrow(index === weeks.length - 1)} disabled={index === weeks.length - 1} onClick={() => goTo(index + 1)}>›</button>
+      </div>
+
+      <div ref={track} onScroll={onScroll} className="dropin-weeks" style={{ display: "flex", overflowX: "auto", scrollSnapType: "x mandatory", scrollbarWidth: "none", overscrollBehaviorX: "contain" }}>
+        {weeks.map((w) => (
+          <div key={w.start} style={{ flex: "0 0 100%", scrollSnapAlign: "start", display: "grid", gap: 8, alignContent: "start" }}>
+            {w.items.map((p) => <PracticeRow key={p.id} p={p} on={selected === p.id} onSelect={onSelect} />)}
+          </div>
+        ))}
+      </div>
+
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
+        {weeks.map((w, i) => {
+          const picked = w.items.some((p) => p.id === selected);
+          return (
+            <button
+              key={w.start}
+              type="button"
+              aria-label={`Jump to: ${w.label}${picked ? " (your pick)" : ""}`}
+              onClick={() => goTo(i)}
+              style={{
+                width: i === index ? 18 : 8, height: 8, padding: 0, border: "none", borderRadius: 4, cursor: "pointer",
+                background: i === index ? "var(--aqua)" : picked ? "var(--ink)" : "var(--line)", transition: "width 0.2s",
+              }}
+            />
+          );
+        })}
+      </div>
+      <div className="muted" style={{ fontSize: 12, textAlign: "center", marginTop: 6 }}>Swipe or use the arrows to see more weeks</div>
+    </div>
+  );
+}
+
+function PracticeRow({ p, on, onSelect }: { p: Practice; on: boolean; onSelect: (id: string) => void }) {
+  const full = p.spotsLeft === 0;
+  return (
+    <label
+      style={{
+        display: "flex", gap: 12, alignItems: "flex-start", padding: "10px 12px", borderRadius: 10, cursor: full ? "default" : "pointer",
+        border: `2px solid ${on ? "var(--aqua)" : "var(--line)"}`, opacity: full ? 0.5 : 1,
+      }}
+    >
+      <input type="radio" name="practice" value={p.id} disabled={full} checked={on} onChange={() => onSelect(p.id)} style={{ marginTop: 4 }} />
+      <span style={{ flex: 1 }}>
+        <strong>{when(p.startAt, { weekday: "short", month: "short", day: "numeric" })}</strong> · {when(p.startAt, { hour: "numeric", minute: "2-digit" })}
+        <br />
+        <span className="muted" style={{ fontSize: 14 }}>
+          {p.title}
+          {p.location ? ` · 📍 ${p.location}` : ""}
+          {p.meetTime ? ` · meet ${p.meetTime}` : ""}
+        </span>
+      </span>
+      {typeof p.spotsLeft === "number" && (
+        <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{full ? "Full" : `${p.spotsLeft} spot${p.spotsLeft === 1 ? "" : "s"} left`}</span>
+      )}
+    </label>
   );
 }
 

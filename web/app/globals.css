@@ -330,3 +330,6 @@ a { color: inherit; }
 html { scroll-behavior: smooth; }
 .lp section[id] { scroll-margin-top: 64px; }
 @media (max-width: 760px) { .navbar-section { display: none; } }
+
+/* Drop-in practice weeks: swipe sideways, no scrollbar */
+.dropin-weeks::-webkit-scrollbar { display: none; }
