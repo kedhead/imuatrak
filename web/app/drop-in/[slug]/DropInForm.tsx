@@ -198,7 +198,7 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
         <section className="card">
           <h2 style={h2}>1 · Pick a practice</h2>
           {page.practices.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>No practices are scheduled in the next few weeks. Check back soon!</p>
+            <p className="muted" style={{ margin: 0 }}>No practices are scheduled in the next two months. Check back soon!</p>
           ) : (
             <div style={{ display: "grid", gap: 8 }}>
               {page.practices.map((p) => {
