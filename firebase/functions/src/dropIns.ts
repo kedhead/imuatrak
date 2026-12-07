@@ -123,11 +123,18 @@ export function checkDropInInput(raw: unknown, feeCents: number): InputCheck {
   };
 }
 
+/**
+ * How far ahead the drop-in page lists practices. Was 3 weeks, which hid a
+ * practice five weeks out that a club had already scheduled; guests plan
+ * further ahead than that, especially around the holidays.
+ */
+export const DROPIN_WINDOW_DAYS = 60;
+
 /** Practices on the drop-in page: type "practice", not yet ended, within `days`. */
 export function openPractices<T extends { type?: string; startAt?: string; endAt?: string }>(
   events: T[],
   now: Date,
-  days = 21,
+  days = DROPIN_WINDOW_DAYS,
 ): T[] {
   const nowIso = now.toISOString();
   const limit = new Date(now.getTime() + days * 86_400_000).toISOString();

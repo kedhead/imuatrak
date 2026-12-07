@@ -2604,7 +2604,7 @@ export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
     .collection(`clubs/${club.id}/events`)
     .where("startAt", ">=", new Date(now.getTime() - 6 * 3_600_000).toISOString())
     .orderBy("startAt")
-    .limit(40)
+    .limit(100)
     .get();
   type Ev = {
     id: string;
@@ -2619,7 +2619,7 @@ export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
   const practices = openPractices(
     eventsSnap.docs.map((d) => ({ ...(d.data() as Omit<Ev, "id">), id: d.id })),
     now,
-  ).slice(0, 12);
+  ).slice(0, 30);
 
   const counts = settings.maxPerPractice
     ? await db.getAll(...practices.map((p) => db.doc(`clubs/${club.id}/dropInCounts/${p.id}`)))
@@ -2686,7 +2686,7 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
   const result = await db.runTransaction(async (tx) => {
     const [eventSnap, countSnap, settingsSnap] = await Promise.all([tx.get(eventRef), tx.get(countRef), tx.get(settingsRef)]);
     const ev = eventSnap.data() as { title?: string; type?: string; startAt?: string; endAt?: string } | undefined;
-    if (!ev || openPractices([ev], now, 60).length === 0) {
+    if (!ev || openPractices([ev], now).length === 0) {
       throw new HttpsError("failed-precondition", "That practice isn't open for drop-ins any more. Pick another one.");
     }
     const taken = (countSnap.data() as { count?: number } | undefined)?.count ?? 0;

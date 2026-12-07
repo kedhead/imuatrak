@@ -76,11 +76,12 @@ describe("openPractices", () => {
         ev("now", "practice", "2026-12-03T17:00:00Z", "2026-12-03T19:00:00Z"), // in progress
         ev("past", "practice", "2026-12-01T17:00:00Z", "2026-12-01T19:00:00Z"),
         ev("party", "social", "2026-12-05T17:00:00Z", "2026-12-05T19:00:00Z"),
-        ev("far", "practice", "2027-02-01T17:00:00Z", "2027-02-01T19:00:00Z"),
+        ev("jan9", "practice", "2027-01-09T17:00:00Z", "2027-01-09T19:00:00Z"), // ~5 weeks out
+        ev("far", "practice", "2027-03-01T17:00:00Z", "2027-03-01T19:00:00Z"),
       ],
       now,
     );
-    expect(list.map((e) => e.id)).toEqual(["now", "later"]);
+    expect(list.map((e) => e.id)).toEqual(["now", "later", "jan9"]);
   });
 });
 
