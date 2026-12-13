@@ -150,3 +150,48 @@ export function shortName(name: string): string {
   if (parts.length < 2) return parts[0] ?? "A guest";
   return `${parts[0]} ${parts[parts.length - 1]![0]!.toUpperCase()}.`;
 }
+
+// ── Payment screenshot ──────────────────────────────────────────────────────
+
+/** Does this payment option ask for a screenshot? (Mirrors proofRequired in
+ *  the app: unset means on for Zelle, off for the rest.) */
+export function methodNeedsProof(m: { kind?: string; requireProof?: boolean } | undefined): boolean {
+  return !!m && (m.requireProof ?? m.kind === "zelle");
+}
+
+export const PROOF_MAX_BYTES = 3 * 1024 * 1024;
+
+export type ProofCheck =
+  | { ok: true; proof: { base64: string; contentType: string; ext: string } | null }
+  | { ok: false; message: string };
+
+/** The guest's optional `proof: { base64, contentType }`, checked. */
+export function checkProof(raw: unknown): ProofCheck {
+  if (raw === undefined || raw === null) return { ok: true, proof: null };
+  const p = raw as { base64?: unknown; contentType?: unknown };
+  if (typeof p.base64 !== "string" || typeof p.contentType !== "string" || !p.base64) {
+    return { ok: false, message: "That screenshot didn't upload. Please choose it again." };
+  }
+  if (!/^image\/(jpeg|png|webp)$/.test(p.contentType)) {
+    return { ok: false, message: "The screenshot must be a JPG, PNG or WebP image." };
+  }
+  // base64 is 4 chars per 3 bytes.
+  if (Math.floor((p.base64.length * 3) / 4) > PROOF_MAX_BYTES) {
+    return { ok: false, message: "That screenshot is too large. Try a smaller one." };
+  }
+  const ext = p.contentType === "image/png" ? "png" : p.contentType === "image/webp" ? "webp" : "jpg";
+  return { ok: true, proof: { base64: p.base64, contentType: p.contentType, ext } };
+}
+
+/** Storage path for a guest's screenshot. */
+export function dropInProofPath(clubId: string, dropInId: string, ext: string): string {
+  return `clubs/${clubId}/dropInProofs/${dropInId}.${ext}`;
+}
+
+/** Only ever delete a drop-in's own screenshot. */
+export function isDropInProofPath(clubId: string, dropInId: string, path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    new RegExp(`^clubs/${clubId}/dropInProofs/${dropInId}\\.(jpg|png|webp)$`).test(path)
+  );
+}

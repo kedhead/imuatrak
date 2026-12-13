@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { firebaseApp } from "@/lib/firebase";
 import { groupByWeek } from "@/lib/dropInWeeks";
-import { formatMoney, PAY_METHOD_INFO, payLink, payMethodName, type PayMethod, type PayMethodKind } from "@/lib/payments";
+import { formatMoney, imageAsBase64, PAY_METHOD_INFO, payLink, payMethodName, type PayMethod, type PayMethodKind } from "@/lib/payments";
 
 interface Practice {
   id: string;
@@ -22,7 +22,7 @@ interface PageData {
   feeCents: number;
   waiverText: string;
   hasCodes: boolean;
-  payMethods: Pick<PayMethod, "kind" | "handle" | "url" | "qrUrl" | "instructions" | "label">[];
+  payMethods: Pick<PayMethod, "kind" | "handle" | "url" | "qrUrl" | "instructions" | "label" | "requireProof">[];
   practices: Practice[];
 }
 
@@ -31,7 +31,11 @@ interface Confirmation {
   startAt: string;
   feeStatus: "pending" | "waived";
   feeCents: number;
+  /** The payment screenshot was stored with the sign-up. */
+  proofSaved?: boolean;
 }
+
+type GuestPayMethod = PageData["payMethods"][number];
 
 const fns = () => getFunctions(firebaseApp);
 
@@ -64,6 +68,9 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
   const [code, setCode] = useState("");
   const [payMethod, setPayMethod] = useState<string>("");
   const [website, setWebsite] = useState(""); // honeypot
+  const [proof, setProof] = useState<File | null>(null);
+  const proofPreview = useMemo(() => (proof ? URL.createObjectURL(proof) : null), [proof]);
+  useEffect(() => () => { if (proofPreview) URL.revokeObjectURL(proofPreview); }, [proofPreview]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<Confirmation | null>(null);
@@ -87,6 +94,12 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
 
   const practice = page?.practices.find((p) => p.id === eventId);
   const feeDue = !!page && page.feeCents > 0 && !code.trim();
+  // The online method they chose (not cash): its details show in the form so
+  // they can pay, and attach the screenshot, before signing up.
+  const chosen = feeDue && payMethod !== "cash" ? page?.payMethods.find((m) => m.kind === payMethod) : undefined;
+  const needProof = !!chosen?.requireProof;
+  const memoFor = (startAt?: string) =>
+    `Drop-in${startAt ? ` ${when(startAt, { month: "short", day: "numeric" })}` : ""} – ${name.trim() || "your name"}`;
   const methods = useMemo(() => {
     const list = (page?.payMethods ?? []).map((m) => ({ id: m.kind as string, label: payMethodName(m as PayMethod), emoji: PAY_METHOD_INFO[m.kind as PayMethodKind]?.emoji ?? "💳" }));
     return [...list, { id: "cash", label: "Cash at practice", emoji: "💵" }];
@@ -97,8 +110,10 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
     setError(null);
     if (!eventId) return setError("Pick a practice.");
     if (feeDue && !payMethod) return setError("Choose how you'll pay the drop-in fee, or enter a partner code.");
+    if (needProof && !proof) return setError(`Attach a screenshot of your ${chosen ? payMethodName(chosen as PayMethod) : ""} payment so the club can confirm it.`);
     setSubmitting(true);
     try {
+      const shot = chosen && proof ? await imageAsBase64(proof, 1600) : undefined;
       const r = await httpsCallable<Record<string, unknown>, Confirmation & { ok: boolean }>(fns(), "submitDropIn")({
         club,
         eventId,
@@ -110,6 +125,7 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
         agreed,
         code: code.trim(),
         payMethod: feeDue ? payMethod : "",
+        ...(shot ? { proof: shot } : {}),
         website,
       });
       setDone(r.data);
@@ -138,8 +154,6 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
   if (done) {
     const p = page.practices.find((x) => x.id === eventId);
     const method = page.payMethods.find((m) => m.kind === payMethod);
-    const memo = `Drop-in ${when(done.startAt, { month: "short", day: "numeric" })} – ${name.trim()}`;
-    const link = method ? payLink(method as PayMethod, done.feeCents, memo) : null;
     return (
       <Shell club={page.club} embedded={embedded}>
         <div className="card" style={{ borderTop: "4px solid var(--success)" }}>
@@ -161,26 +175,21 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
             <p style={{ margin: 0 }}>{done.feeCents === 0 && code ? "Your partner code worked: no drop-in fee. ✅" : "No drop-in fee. ✅"}</p>
           ) : payMethod === "cash" ? (
             <p style={{ margin: 0 }}>Bring <strong>{formatMoney(done.feeCents)} cash</strong> to practice.</p>
+          ) : done.proofSaved ? (
+            <p style={{ margin: 0 }}>
+              📎 Your payment screenshot was sent with your sign-up. The club will confirm your {formatMoney(done.feeCents)} fee. Mahalo!
+            </p>
           ) : method ? (
             <div style={{ display: "grid", gap: 10 }}>
+              {proof && (
+                <p style={{ margin: 0, color: "var(--danger)" }}>
+                  We couldn&apos;t attach your screenshot. Please send it to the club yourself.
+                </p>
+              )}
               <p style={{ margin: 0 }}>
-                Please pay the <strong>{formatMoney(done.feeCents)}</strong> drop-in fee with {payMethodName(method as PayMethod)}:
+                {proof ? "Your" : "Please pay the"} <strong>{formatMoney(done.feeCents)}</strong> drop-in fee with {payMethodName(method as PayMethod)}:
               </p>
-              {method.handle && (
-                <div style={{ display: "flex", gap: 8, alignItems: "center", background: "var(--panel)", borderRadius: 8, padding: "8px 12px" }}>
-                  <strong style={{ flex: 1, wordBreak: "break-all", userSelect: "all" }}>{method.handle}</strong>
-                  <button className="btn" style={{ fontSize: 13, padding: "6px 12px" }} onClick={() => void navigator.clipboard.writeText(method.handle!)}>Copy</button>
-                </div>
-              )}
-              {method.instructions && <p className="muted" style={{ margin: 0 }}>{method.instructions}</p>}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              {method.qrUrl && <img src={method.qrUrl} alt="Payment QR code" style={{ width: 180, height: 180, objectFit: "contain", background: "#fff", borderRadius: 8 }} />}
-              {link && (
-                <a href={link} target="_blank" rel="noopener noreferrer" className="btn" style={{ textAlign: "center" }}>
-                  Open {payMethodName(method as PayMethod)} · {formatMoney(done.feeCents)}
-                </a>
-              )}
-              <p className="muted" style={{ margin: 0, fontSize: 13 }}>Memo: <span style={{ userSelect: "all" }}>{memo}</span></p>
+              <PayDetails method={method} cents={done.feeCents} memo={memoFor(done.startAt)} />
             </div>
           ) : (
             <p style={{ margin: 0 }}>The club will tell you how to pay the {formatMoney(done.feeCents)} drop-in fee.</p>
@@ -246,7 +255,50 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
                     {m.emoji} {m.label}
                   </label>
                 ))}
-                <span className="muted" style={{ fontSize: 12 }}>You&apos;ll see payment details after signing up.</span>
+                {!payMethod && <span className="muted" style={{ fontSize: 12 }}>Pick one to see how to pay.</span>}
+                {chosen && (
+                  <div style={{ display: "grid", gap: 10, marginTop: 6, padding: 12, borderRadius: 10, background: "var(--panel)" }}>
+                    <span style={{ fontSize: 14 }}>
+                      Send <strong>{formatMoney(page.feeCents)}</strong> with {payMethodName(chosen as PayMethod)}
+                      {needProof ? ", then attach a screenshot of the payment." : ". You can attach a screenshot of the payment too."}
+                    </span>
+                    <PayDetails method={chosen} cents={page.feeCents} memo={memoFor(practice?.startAt)} />
+                    <div
+                      style={{
+                        display: "flex", gap: 12, alignItems: "center", padding: 10, borderRadius: 10, background: "var(--bg)",
+                        border: `1.5px dashed ${needProof && !proof ? "var(--aqua)" : "var(--line)"}`,
+                      }}
+                    >
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      {proofPreview && <img src={proofPreview} alt="Your payment screenshot" style={{ width: 48, height: 72, objectFit: "cover", borderRadius: 6, border: "1px solid var(--line)" }} />}
+                      <div style={{ flex: 1, minWidth: 0, display: "grid", gap: 4 }}>
+                        <strong style={{ fontSize: 14 }}>
+                          {proof ? "📎 Screenshot attached" : `📎 Payment screenshot${needProof ? " (required)" : " (optional)"}`}
+                        </strong>
+                        <div style={{ display: "flex", gap: 14 }}>
+                          <label style={{ color: "var(--aqua)", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>
+                            {proof ? "Change" : "Choose screenshot"}
+                            <input
+                              type="file"
+                              accept="image/*"
+                              style={{ display: "none" }}
+                              onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                e.target.value = "";
+                                if (f) setProof(f);
+                              }}
+                            />
+                          </label>
+                          {proof && (
+                            <button type="button" onClick={() => setProof(null)} style={{ background: "none", border: "none", padding: 0, color: "var(--danger)", fontWeight: 700, fontSize: 14, cursor: "pointer" }}>
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -254,13 +306,37 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
 
         {error && <div className="card" style={{ borderLeft: "4px solid var(--danger)" }}>{error}</div>}
         <button type="submit" className="btn" disabled={submitting || page.practices.length === 0} style={{ fontSize: 16, padding: "14px 18px", opacity: submitting ? 0.6 : 1 }}>
-          {submitting ? "Signing up…" : practice ? `Sign up for ${when(practice.startAt, { weekday: "short", month: "short", day: "numeric" })}` : "Sign up"}
+          {submitting ? (proof && chosen ? "Uploading & signing up…" : "Signing up…") : practice ? `Sign up for ${when(practice.startAt, { weekday: "short", month: "short", day: "numeric" })}` : "Sign up"}
         </button>
         <p className="muted" style={{ fontSize: 12, textAlign: "center", margin: 0 }}>
           Your details go only to {page.club.name}&apos;s coaches and treasurer.
         </p>
       </form>
     </Shell>
+  );
+}
+
+/** Who to pay and how: handle, instructions, QR code and app link. */
+function PayDetails({ method, cents, memo }: { method: GuestPayMethod; cents: number; memo: string }) {
+  const link = payLink(method as PayMethod, cents, memo);
+  return (
+    <div style={{ display: "grid", gap: 10 }}>
+      {method.handle && (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", background: "var(--bg)", border: "1px solid var(--line)", borderRadius: 8, padding: "8px 12px" }}>
+          <strong style={{ flex: 1, wordBreak: "break-all", userSelect: "all" }}>{method.handle}</strong>
+          <button type="button" className="btn" style={{ fontSize: 13, padding: "6px 12px" }} onClick={() => void navigator.clipboard.writeText(method.handle!)}>Copy</button>
+        </div>
+      )}
+      {method.instructions && <p className="muted" style={{ margin: 0 }}>{method.instructions}</p>}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      {method.qrUrl && <img src={method.qrUrl} alt="Payment QR code" style={{ width: 180, height: 180, objectFit: "contain", background: "#fff", borderRadius: 8 }} />}
+      {link && (
+        <a href={link} target="_blank" rel="noopener noreferrer" className="btn" style={{ textAlign: "center" }}>
+          Open {payMethodName(method as PayMethod)} · {formatMoney(cents)}
+        </a>
+      )}
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>Memo: <span style={{ userSelect: "all" }}>{memo}</span></p>
+    </div>
   );
 }
 

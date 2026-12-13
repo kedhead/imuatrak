@@ -50,6 +50,9 @@ export interface DropIn {
   payMethod?: string;
   code?: string;
   codeLabel?: string;
+  /** Screenshot of the guest's payment, stored by submitDropIn. */
+  proofUrl?: string;
+  proofPath?: string;
   createdAt: string;
   confirmedAt?: string;
   confirmedBy?: string;

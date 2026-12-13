@@ -1,49 +1,50 @@
 import { Image } from "expo-image";
 import { Modal, Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { formatMoney, type PayOrder } from "@/models/payments";
 import { Button } from "@/ui/Button";
 import { colors, radii, spacing, type } from "@/ui/theme";
 
+export interface ProofToView {
+  url: string;
+  /** "Kai K · $250" */
+  title: string;
+  /** "Dues · Zelle · 12/13/2026" */
+  meta: string;
+  /** Still to confirm: offer the confirm button. */
+  pending: boolean;
+}
+
 /**
- * A member's payment screenshot, full screen, so the treasurer can check the
- * name, amount and date, and confirm without leaving it.
+ * A payment screenshot, full screen, so the treasurer can check the name,
+ * amount and date, and confirm without leaving it. Used for member payments
+ * and drop-in fees.
  */
 export function ProofViewer({
-  order,
-  methodLabel,
+  proof,
   onClose,
   onConfirm,
+  confirmLabel = "✅ Confirm received",
 }: {
-  order: PayOrder | null;
-  methodLabel?: string;
+  proof: ProofToView | null;
   onClose: () => void;
-  /** Shown while the order is pending. */
-  onConfirm?: (o: PayOrder) => void;
+  onConfirm?: () => void;
+  confirmLabel?: string;
 }) {
   const insets = useSafeAreaInsets();
   return (
-    <Modal visible={!!order?.proofUrl} transparent animationType="fade" onRequestClose={onClose}>
+    <Modal visible={!!proof} transparent animationType="fade" onRequestClose={onClose}>
       <View style={[styles.overlay, { paddingTop: insets.top + spacing.md, paddingBottom: insets.bottom + spacing.md }]}>
-        {order && (
+        {proof && (
           <>
             <View style={styles.head}>
-              <Text style={styles.title} numberOfLines={1}>
-                {order.name} · {formatMoney(order.totalCents)}
-              </Text>
-              <Text style={styles.meta} numberOfLines={2}>
-                {order.itemTitle}
-                {order.option ? ` (${order.option})` : ""}
-                {methodLabel ? ` · ${methodLabel}` : ""} · {new Date(order.createdAt).toLocaleDateString()}
-              </Text>
+              <Text style={styles.title} numberOfLines={1}>{proof.title}</Text>
+              <Text style={styles.meta} numberOfLines={2}>{proof.meta}</Text>
             </View>
             <Pressable style={styles.imageWrap} onPress={onClose} accessibilityLabel="Close screenshot">
-              <Image source={{ uri: order.proofUrl }} style={styles.image} contentFit="contain" />
+              <Image source={{ uri: proof.url }} style={styles.image} contentFit="contain" />
             </Pressable>
             <View style={styles.actions}>
-              {order.status === "pending" && onConfirm && (
-                <Button title="✅ Confirm received" gradient="aqua" onPress={() => onConfirm(order)} />
-              )}
+              {proof.pending && onConfirm && <Button title={confirmLabel} gradient="aqua" onPress={onConfirm} />}
               <Button title="Close" variant="outline" light onPress={onClose} />
             </View>
           </>
