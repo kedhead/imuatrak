@@ -470,11 +470,23 @@ export default function ManagePaymentsScreen() {
         }}
       />
       <ProofViewer
-        order={proofOrder}
-        methodLabel={proofOrder ? methodLabel(proofOrder.method) : undefined}
+        proof={
+          proofOrder?.proofUrl
+            ? {
+                url: proofOrder.proofUrl,
+                title: `${proofOrder.name} · ${formatMoney(proofOrder.totalCents)}`,
+                meta: [
+                  `${proofOrder.itemTitle}${proofOrder.option ? ` (${proofOrder.option})` : ""}`,
+                  methodLabel(proofOrder.method),
+                  new Date(proofOrder.createdAt).toLocaleDateString(),
+                ].join(" · "),
+                pending: proofOrder.status === "pending",
+              }
+            : null
+        }
         onClose={() => setProofOrder(null)}
-        onConfirm={(o) => {
-          confirm(o);
+        onConfirm={() => {
+          if (proofOrder) confirm(proofOrder);
           setProofOrder(null);
         }}
       />

@@ -507,7 +507,7 @@ export async function deletePayItem(clubId: string, id: string): Promise<void> {
 
 /** Read a picked image, shrunk to a JPEG no wider/taller than `max` px when
  *  the browser can decode it (phone photos are often 5+ MB). */
-async function imageAsBase64(file: File, max: number): Promise<{ base64: string; contentType: string }> {
+export async function imageAsBase64(file: File, max: number): Promise<{ base64: string; contentType: string }> {
   try {
     const bmp = await createImageBitmap(file);
     const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));

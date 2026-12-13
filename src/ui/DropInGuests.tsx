@@ -1,9 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
+import { Image } from "expo-image";
 import { useEffect, useState } from "react";
 import { Alert, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { dropInFeeLabel, type DropIn } from "@/models/dropIns";
 import { removeDropIn, setDropInFee, subscribeEventDropIns } from "@/services/dropInService";
 import { GradientCard } from "./GradientCard";
+import { ProofViewer } from "./payments/ProofViewer";
 import { colors, radii, spacing, type } from "./theme";
 
 /**
@@ -26,6 +28,7 @@ export function DropInGuests({
 }) {
   const [guests, setGuests] = useState<DropIn[]>([]);
   const [waiverOf, setWaiverOf] = useState<DropIn | null>(null);
+  const [proofOf, setProofOf] = useState<DropIn | null>(null);
   useEffect(() => subscribeEventDropIns(clubId, eventId, setGuests), [clubId, eventId]);
 
   if (guests.length === 0) return null;
@@ -35,6 +38,7 @@ export function DropInGuests({
     const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [];
     if (g.phone) buttons.push({ text: `Call ${g.phone}`, onPress: () => void Linking.openURL(`tel:${g.phone!.replace(/[^\d+]/g, "")}`) });
     if (g.email) buttons.push({ text: `Email ${g.email}`, onPress: () => void Linking.openURL(`mailto:${g.email}`) });
+    if (g.proofUrl) buttons.push({ text: "📎 View payment screenshot", onPress: () => setProofOf(g) });
     if (g.feeStatus === "pending") buttons.push({ text: "✅ Mark fee received", onPress: () => void setDropInFee(clubId, g.id, "paid", myUid).catch(fail) });
     if (g.feeStatus === "paid") buttons.push({ text: "Mark fee not received", onPress: () => void setDropInFee(clubId, g.id, "pending", myUid).catch(fail) });
     buttons.push({ text: "View signed waiver", onPress: () => setWaiverOf(g) });
@@ -50,7 +54,12 @@ export function DropInGuests({
       });
     }
     buttons.push({ text: "Close", style: "cancel" });
-    const lines = [g.experience ? `Experience: ${g.experience}` : "", dropInFeeLabel(g), g.codeLabel ? `Code from: ${g.codeLabel}` : ""];
+    const lines = [
+      g.experience ? `Experience: ${g.experience}` : "",
+      dropInFeeLabel(g),
+      g.proofUrl ? "📎 Payment screenshot attached" : "",
+      g.codeLabel ? `Code from: ${g.codeLabel}` : "",
+    ];
     Alert.alert(g.name, lines.filter(Boolean).join("\n"), buttons);
   };
 
@@ -65,6 +74,11 @@ export function DropInGuests({
               <Text style={styles.meta} numberOfLines={1}>{[g.phone, g.email].filter(Boolean).join(" · ")}</Text>
               {!!g.experience && <Text style={styles.meta} numberOfLines={2}>{g.experience}</Text>}
             </View>
+            {!!g.proofUrl && (
+              <Pressable hitSlop={6} onPress={() => setProofOf(g)} accessibilityLabel={`View ${g.name}'s payment screenshot`}>
+                <Image source={{ uri: g.proofUrl }} style={styles.proofThumb} contentFit="cover" />
+              </Pressable>
+            )}
             <View
               style={[
                 styles.chip,
@@ -78,6 +92,25 @@ export function DropInGuests({
           </Pressable>
         ))}
       </GradientCard>
+
+      <ProofViewer
+        proof={
+          proofOf?.proofUrl
+            ? {
+                url: proofOf.proofUrl,
+                title: `${proofOf.name} · drop-in fee`,
+                meta: dropInFeeLabel(proofOf),
+                pending: proofOf.feeStatus === "pending",
+              }
+            : null
+        }
+        confirmLabel="✅ Mark fee received"
+        onClose={() => setProofOf(null)}
+        onConfirm={() => {
+          if (proofOf) void setDropInFee(clubId, proofOf.id, "paid", myUid).catch(fail);
+          setProofOf(null);
+        }}
+      />
 
       <Modal visible={!!waiverOf} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setWaiverOf(null)}>
         <View style={styles.sheet}>
@@ -113,6 +146,7 @@ const styles = StyleSheet.create({
   },
   name: { fontSize: type.size.md, fontWeight: type.weight.bold, color: colors.ink },
   meta: { fontSize: type.size.xs, color: colors.muted, marginTop: 2 },
+  proofThumb: { width: 30, height: 44, borderRadius: 4, backgroundColor: colors.bgSoft, borderWidth: 1, borderColor: colors.line },
   chip: { borderRadius: radii.pill, paddingHorizontal: spacing.sm, paddingVertical: 3, maxWidth: 120 },
   chipText: { fontSize: type.size.xs, fontWeight: type.weight.bold },
   sheet: { flex: 1, backgroundColor: colors.bgSoft },

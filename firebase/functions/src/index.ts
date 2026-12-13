@@ -15,6 +15,10 @@ import {
   openPractices,
   shortName,
   type DropInSettings,
+  checkProof,
+  dropInProofPath,
+  isDropInProofPath,
+  methodNeedsProof,
 } from "./dropIns";
 import { chunkPushMessages } from "./pushChunks";
 import {
@@ -2676,10 +2680,11 @@ export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
 
   const methodsSnap = await db.collection(`clubs/${club.id}/payMethods`).get();
   const methods = methodsSnap.docs
-    .map((d) => d.data() as { kind?: string; handle?: string; url?: string; qrUrl?: string; instructions?: string; label?: string; order?: number })
+    .map((d) => d.data() as { kind?: string; handle?: string; url?: string; qrUrl?: string; instructions?: string; label?: string; order?: number; requireProof?: boolean })
     .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
     .map((m) => ({
       kind: m.kind ?? "other",
+      requireProof: methodNeedsProof(m),
       ...(m.handle ? { handle: m.handle } : {}),
       ...(m.url ? { url: m.url } : {}),
       ...(m.qrUrl ? { qrUrl: m.qrUrl } : {}),
@@ -2726,6 +2731,19 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
   const input = checkDropInInput(data, settings.feeCents);
   if (!input.ok) throw new HttpsError("invalid-argument", input.message);
   const v = input.value;
+
+  // Payment screenshot: required when the guest pays a fee by a method that
+  // asks for one (Zelle by default). A partner code clears payMethod above.
+  const proofCheck = checkProof(data.proof);
+  if (!proofCheck.ok) throw new HttpsError("invalid-argument", proofCheck.message);
+  const paysOnline = !!v.payMethod && v.payMethod !== "cash";
+  const proof = paysOnline ? proofCheck.proof : null;
+  if (paysOnline && !proof) {
+    const methods = await db.collection(`clubs/${club.id}/payMethods`).where("kind", "==", v.payMethod).get();
+    if (methods.docs.some((d) => methodNeedsProof(d.data()))) {
+      throw new HttpsError("invalid-argument", "Attach a screenshot of your payment so the club can confirm it.");
+    }
+  }
 
   const eventRef = db.doc(`clubs/${club.id}/events/${v.eventId}`);
   const countRef = db.doc(`clubs/${club.id}/dropInCounts/${v.eventId}`);
@@ -2778,6 +2796,28 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
     return { eventTitle: ev.title ?? "Practice", startAt: ev.startAt ?? "", feeStatus, waivedBy };
   });
 
+  // Store the screenshot now the sign-up stands. If it fails the sign-up
+  // still counts; the guest is told to send it to the club instead.
+  let proofSaved = false;
+  if (proof && result.feeStatus === "pending") {
+    try {
+      const path = dropInProofPath(club.id, dropInRef.id, proof.ext);
+      const token = crypto.randomUUID();
+      const bucket = getStorage().bucket();
+      await bucket.file(path).save(Buffer.from(proof.base64, "base64"), {
+        contentType: proof.contentType,
+        metadata: { metadata: { firebaseStorageDownloadTokens: token } },
+      });
+      const proofUrl =
+        `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/` +
+        `${encodeURIComponent(path)}?alt=media&token=${token}`;
+      await dropInRef.update({ proofUrl, proofPath: path });
+      proofSaved = true;
+    } catch (e) {
+      console.error("drop-in screenshot upload failed", e);
+    }
+  }
+
   // Let the coaches and treasurer know. Best-effort: the sign-up already stands.
   try {
     const members = db.collection(`clubs/${club.id}/members`);
@@ -2797,7 +2837,7 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
         ? result.waivedBy
           ? ` · code ${result.waivedBy.code}`
           : ""
-        : ` · $${(settings.feeCents / 100).toFixed(settings.feeCents % 100 ? 2 : 0)} ${v.payMethod === "cash" ? "cash at practice" : "to confirm"}`;
+        : ` · $${(settings.feeCents / 100).toFixed(settings.feeCents % 100 ? 2 : 0)} ${v.payMethod === "cash" ? "cash at practice" : "to confirm"}${proofSaved ? " 📎" : ""}`;
     const messages: ExpoPushMessage[] = [];
     const owners: string[] = [];
     for (const uid of uids) {
@@ -2825,12 +2865,17 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
     startAt: result.startAt,
     feeStatus: result.feeStatus,
     feeCents: result.feeStatus === "waived" ? 0 : settings.feeCents,
+    proofSaved,
   };
 });
 
 /** Keep the per-practice count right when staff remove a drop-in. */
 export const onDropInDeleted = onDocumentDeleted("clubs/{clubId}/dropIns/{dropInId}", async (event) => {
-  const eventId = (event.data?.data() as { eventId?: string } | undefined)?.eventId;
+  const gone = event.data?.data() as { eventId?: string; proofPath?: string } | undefined;
+  if (gone && isDropInProofPath(event.params.clubId, event.params.dropInId, gone.proofPath)) {
+    await getStorage().bucket().file(gone.proofPath).delete({ ignoreNotFound: true }).catch(() => undefined);
+  }
+  const eventId = gone?.eventId;
   if (!eventId) return;
   await getFirestore()
     .doc(`clubs/${event.params.clubId}/dropInCounts/${eventId}`)

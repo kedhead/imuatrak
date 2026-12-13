@@ -1,5 +1,9 @@
 import {
   checkCode,
+  checkProof,
+  dropInProofPath,
+  isDropInProofPath,
+  methodNeedsProof,
   checkDropInInput,
   normalizeCode,
   openPractices,
@@ -90,5 +94,39 @@ describe("shortName", () => {
     expect(shortName("Jane Mae Doe")).toBe("Jane D.");
     expect(shortName("Kui")).toBe("Kui");
     expect(shortName("  ")).toBe("A guest");
+  });
+});
+
+describe("drop-in payment screenshot", () => {
+  it("asks for one for Zelle unless the club turned it off", () => {
+    expect(methodNeedsProof({ kind: "zelle" })).toBe(true);
+    expect(methodNeedsProof({ kind: "zelle", requireProof: false })).toBe(false);
+    expect(methodNeedsProof({ kind: "venmo" })).toBe(false);
+    expect(methodNeedsProof({ kind: "venmo", requireProof: true })).toBe(true);
+    expect(methodNeedsProof(undefined)).toBe(false);
+  });
+
+  it("accepts no screenshot, or a small image", () => {
+    expect(checkProof(undefined)).toEqual({ ok: true, proof: null });
+    expect(checkProof({ base64: "aGVsbG8=", contentType: "image/png" })).toEqual({
+      ok: true,
+      proof: { base64: "aGVsbG8=", contentType: "image/png", ext: "png" },
+    });
+  });
+
+  it("rejects junk, other file types and big files", () => {
+    expect(checkProof({ base64: "", contentType: "image/jpeg" }).ok).toBe(false);
+    expect(checkProof({ base64: "aGVsbG8=", contentType: "application/pdf" }).ok).toBe(false);
+    expect(checkProof({ base64: "A".repeat(4.1 * 1024 * 1024), contentType: "image/jpeg" }).ok).toBe(false);
+    expect(checkProof("nope").ok).toBe(false);
+  });
+
+  it("files it by sign-up and only deletes its own", () => {
+    const path = dropInProofPath("club1", "g1", "jpg");
+    expect(path).toBe("clubs/club1/dropInProofs/g1.jpg");
+    expect(isDropInProofPath("club1", "g1", path)).toBe(true);
+    expect(isDropInProofPath("club1", "g2", path)).toBe(false);
+    expect(isDropInProofPath("club1", "g1", "clubs/club1/payments/qr.jpg")).toBe(false);
+    expect(isDropInProofPath("club1", "g1", undefined)).toBe(false);
   });
 });
