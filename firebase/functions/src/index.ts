@@ -6,7 +6,7 @@ import { getStorage } from "firebase-admin/storage";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
 import { onDocumentCreated, onDocumentDeleted, onDocumentWritten } from "firebase-functions/v2/firestore";
-import { payPushFor, soldDeltas, type OrderSnapshot } from "./payOrders";
+import { payPushFor, proofFolder, soldDeltas, staleProof, type OrderSnapshot } from "./payOrders";
 import { weekStart, workoutDeltas, type WorkoutSnapshot } from "./workouts";
 import {
   checkCode,
@@ -2375,6 +2375,11 @@ export const onPayOrderWrite = onDocumentWritten(
       await ref.update(firstField as FieldPath, firstValue, ...rest).catch(() => undefined);
     }
 
+    const stale = staleProof(clubId, before, after);
+    if (stale) {
+      await getStorage().bucket().file(stale).delete({ ignoreNotFound: true }).catch(() => undefined);
+    }
+
     const push = payPushFor(before, after);
     if (!push) return;
 
@@ -2461,6 +2466,50 @@ export const uploadPayQr = onCall({ memory: "512MiB" }, async (request) => {
     `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/` +
     `${encodeURIComponent(path)}?alt=media&token=${token}`;
   return { url };
+});
+
+// ---------------------------------------------------------------------------
+// uploadPayProof — a member's screenshot of their payment, attached to
+// "I paid" so the treasurer can check it without a separate text.
+//
+// Filed under the member's own uid; the order that points at it is readable
+// only by that member and whoever manages payments. Deleted with the order
+// (onPayOrderWrite).
+// ---------------------------------------------------------------------------
+export const uploadPayProof = onCall({ memory: "512MiB" }, async (request) => {
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError("unauthenticated", "Sign-in required");
+
+  const { clubId, base64, contentType } = request.data ?? {};
+  if (typeof clubId !== "string" || typeof base64 !== "string" || typeof contentType !== "string") {
+    throw new HttpsError("invalid-argument", "Missing upload fields");
+  }
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(contentType)) {
+    throw new HttpsError("invalid-argument", "The screenshot must be an image");
+  }
+
+  const db = getFirestore();
+  const member = await db.doc(`clubs/${clubId}/members/${uid}`).get();
+  if (!member.exists) throw new HttpsError("permission-denied", "You're not a member of this club");
+
+  const buffer = Buffer.from(base64, "base64");
+  if (buffer.length === 0 || buffer.length > 3 * 1024 * 1024) {
+    throw new HttpsError("invalid-argument", "Image too large (max 3 MB)");
+  }
+
+  const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : "jpg";
+  const path = `${proofFolder(clubId, uid)}${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+  const token = crypto.randomUUID();
+  const bucket = getStorage().bucket();
+  await bucket.file(path).save(buffer, {
+    contentType,
+    metadata: { metadata: { firebaseStorageDownloadTokens: token } },
+  });
+
+  const url =
+    `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/` +
+    `${encodeURIComponent(path)}?alt=media&token=${token}`;
+  return { url, path };
 });
 
 // ---------------------------------------------------------------------------

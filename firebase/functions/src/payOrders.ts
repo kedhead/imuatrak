@@ -18,6 +18,24 @@ export interface OrderSnapshot {
   status: string;
   recordedBy?: string;
   confirmedBy?: string;
+  proofPath?: string;
+}
+
+/** Storage folder for a member's payment screenshots. */
+export function proofFolder(clubId: string, uid: string): string {
+  return `clubs/${clubId}/payProofs/${uid}/`;
+}
+
+/** The screenshot to delete after this write: the order is gone, or its
+ *  screenshot was replaced. Only files in the member's own folder. */
+export function staleProof(
+  clubId: string,
+  before: OrderSnapshot | undefined,
+  after: OrderSnapshot | undefined,
+): string | null {
+  const path = before?.proofPath;
+  if (!before || !path || after?.proofPath === path) return null;
+  return path.startsWith(proofFolder(clubId, before.uid)) && !path.includes("..") ? path : null;
 }
 
 /** Key used for an item with no options (mirrors NO_OPTION in the app). */
@@ -95,7 +113,9 @@ export function payPushFor(
     return {
       to: "managers",
       title: "💳 Payment to confirm",
-      body: `${after.name ?? "A member"} paid ${money(after.totalCents)} for ${what}${via ? ` via ${via}` : ""}. Tap to confirm once it lands.`,
+      body: `${after.name ?? "A member"} paid ${money(after.totalCents)} for ${what}${via ? ` via ${via}` : ""}.${
+        after.proofPath ? " 📎 Screenshot attached." : ""
+      } Tap to confirm once it lands.`,
     };
   }
   if (before?.status === "pending" && after.status === "confirmed" && after.confirmedBy !== after.uid) {

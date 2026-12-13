@@ -337,13 +337,15 @@ service cloud.firestore {
       match /payMethods/{methodId} {
         function validMethod(d) {
           return d.keys().hasAll(["kind", "order", "createdAt"])
-            && d.keys().hasOnly(["kind", "handle", "url", "qrUrl", "instructions", "label", "order", "createdAt"])
+            && d.keys().hasOnly(["kind", "handle", "url", "qrUrl", "instructions", "label", "requireProof",
+                                 "order", "createdAt"])
             && d.kind in ["zelle", "venmo", "paypal", "cashapp", "link", "other"]
             && (!("handle" in d) || (d.handle is string && d.handle.size() <= 100))
             && (!("url" in d) || (d.url is string && d.url.size() <= 500))
             && (!("qrUrl" in d) || (d.qrUrl is string && d.qrUrl.size() <= 1000))
             && (!("instructions" in d) || (d.instructions is string && d.instructions.size() <= 300))
             && (!("label" in d) || (d.label is string && d.label.size() <= 40))
+            && (!("requireProof" in d) || d.requireProof is bool)
             && d.order is int
             && d.createdAt is string;
         }
@@ -386,6 +388,7 @@ service cloud.firestore {
                                   "unitCents", "totalCents", "method", "status", "createdAt", "updatedAt"])
             && d.keys().hasOnly(["uid", "name", "itemId", "itemTitle", "itemKind", "option", "qty",
                                  "unitCents", "totalCents", "method", "status", "note", "recordedBy",
+                                 "proofUrl", "proofPath",
                                  "createdAt", "updatedAt", "confirmedAt", "confirmedBy"])
             && d.uid is string
             && d.name is string && d.name.size() <= 100
@@ -399,6 +402,13 @@ service cloud.firestore {
             && d.method is string && d.method.size() <= 20
             && d.status in ["pending", "confirmed", "cancelled"]
             && (!("note" in d) || (d.note is string && d.note.size() <= 120))
+            // Payment screenshot, uploaded by uploadPayProof into the
+            // member's own folder; both fields or neither.
+            && ("proofUrl" in d) == ("proofPath" in d)
+            && (!("proofUrl" in d) || (d.proofUrl is string && d.proofUrl.size() <= 1000
+                && d.proofUrl.matches("^https://firebasestorage\\.googleapis\\.com/.*")))
+            && (!("proofPath" in d) || (d.proofPath is string && d.proofPath.size() <= 300
+                && d.proofPath.matches("^clubs/" + clubId + "/payProofs/" + d.uid + "/[A-Za-z0-9._-]+$")))
             && d.createdAt is string
             && d.updatedAt is string;
         }

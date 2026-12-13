@@ -27,6 +27,9 @@ export interface PayMethod {
   instructions?: string;
   /** Overrides the default name ("Zelle", "Venmo"...). */
   label?: string;
+  /** Members must attach a screenshot of the payment to "I paid".
+   *  Absent: on for Zelle (no receipt link to check), off otherwise. */
+  requireProof?: boolean;
   order: number;
   createdAt: string;
 }
@@ -79,6 +82,10 @@ export interface PayOrder {
   note?: string;
   /** Set when a treasurer entered it for someone (cash at practice). */
   recordedBy?: string;
+  /** Screenshot of the payment, uploaded through uploadPayProof. */
+  proofUrl?: string;
+  /** Its Storage path, so it can be deleted with the order. */
+  proofPath?: string;
   createdAt: string;
   updatedAt: string;
   confirmedAt?: string;
@@ -115,6 +122,15 @@ export const PAY_ITEM_KIND_INFO: Record<PayItemKind, { name: string; emoji: stri
 };
 
 export const ORDER_METHOD_CASH = "cash";
+
+/** Does "I paid" need a screenshot of the payment for this method? */
+export function proofRequired(m: Pick<PayMethod, "kind" | "requireProof"> | null | undefined): boolean {
+  if (!m) return false;
+  return m.requireProof ?? m.kind === "zelle";
+}
+
+/** Payment screenshots, after resizing, must fit in this. */
+export const PROOF_MAX_BYTES = 3 * 1024 * 1024;
 
 export function payMethodName(m: Pick<PayMethod, "kind" | "label">): string {
   return m.label?.trim() || PAY_METHOD_INFO[m.kind]?.name || "Payment";

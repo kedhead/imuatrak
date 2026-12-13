@@ -94,6 +94,7 @@ export interface PayMethodDraft {
   qrUrl?: string;
   instructions?: string;
   label?: string;
+  requireProof?: boolean;
 }
 
 export async function addPayMethod(clubId: string, draft: PayMethodDraft, order: number): Promise<void> {
@@ -106,6 +107,7 @@ export async function addPayMethod(clubId: string, draft: PayMethodDraft, order:
       instructions: draft.instructions,
       label: draft.label,
     }),
+    ...(draft.requireProof !== undefined ? { requireProof: draft.requireProof } : {}),
     order,
     createdAt: nowIso(),
   });
@@ -120,6 +122,7 @@ export async function updatePayMethod(clubId: string, id: string, draft: PayMeth
     qrUrl: set(draft.qrUrl),
     instructions: set(draft.instructions),
     label: set(draft.label),
+    requireProof: draft.requireProof ?? deleteField(),
   });
 }
 
@@ -142,6 +145,26 @@ export async function uploadPayQr(clubId: string, pickedUri: string, pickedType:
   );
   const { data } = await fn({ clubId, base64, contentType: mimeType });
   return data.url;
+}
+
+/**
+ * Upload a screenshot of a payment for "I paid". Goes through the
+ * uploadPayProof Cloud Function, which files it under the member's own uid.
+ */
+export async function uploadPayProof(
+  clubId: string,
+  pickedUri: string,
+  pickedType: string,
+): Promise<{ url: string; path: string }> {
+  // Enough to read names, amounts and dates on a phone screenshot.
+  const { uri, mimeType } = await prepareImageForUpload(pickedUri, pickedType, 1600);
+  const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+  const fn = httpsCallable<{ clubId: string; base64: string; contentType: string }, { url: string; path: string }>(
+    functions,
+    "uploadPayProof",
+  );
+  const { data } = await fn({ clubId, base64, contentType: mimeType });
+  return data;
 }
 
 // ── Items ────────────────────────────────────────────────────────────────────
@@ -205,6 +228,8 @@ export interface NewOrder {
   /** Treasurer entering it for someone: confirmed straight away. */
   recordedBy?: string;
   status?: PayOrderStatus;
+  /** Payment screenshot from uploadPayProof. */
+  proof?: { url: string; path: string };
 }
 
 export async function createPayOrder(clubId: string, o: NewOrder): Promise<void> {
@@ -224,6 +249,7 @@ export async function createPayOrder(clubId: string, o: NewOrder): Promise<void>
     status,
     ...optional({ note: o.note?.slice(0, 120) }),
     ...(o.recordedBy ? { recordedBy: o.recordedBy } : {}),
+    ...(o.proof ? { proofUrl: o.proof.url, proofPath: o.proof.path } : {}),
     ...(o.recordedBy && status === "confirmed" ? { confirmedAt: now, confirmedBy: o.recordedBy } : {}),
     createdAt: now,
     updatedAt: now,

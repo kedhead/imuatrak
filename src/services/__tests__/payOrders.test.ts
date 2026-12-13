@@ -1,4 +1,4 @@
-import { payPushFor, soldDeltas, type OrderSnapshot } from "../../../firebase/functions/src/payOrders";
+import { payPushFor, proofFolder, soldDeltas, staleProof, type OrderSnapshot } from "../../../firebase/functions/src/payOrders";
 
 const base: OrderSnapshot = {
   uid: "kai",
@@ -68,5 +68,40 @@ describe("payPushFor", () => {
   it("ignores cancels and deletes", () => {
     expect(payPushFor(base, { ...base, status: "cancelled" })).toBeNull();
     expect(payPushFor(base, undefined)).toBeNull();
+  });
+});
+
+describe("payment screenshots", () => {
+  const path = "clubs/c1/payProofs/kai/17-ab.jpg";
+  const withProof = { ...base, proofPath: path };
+
+  it("tells the treasurer a screenshot is attached", () => {
+    expect(payPushFor(undefined, withProof)?.body).toContain("📎 Screenshot attached.");
+    expect(payPushFor(undefined, base)?.body).not.toContain("Screenshot");
+  });
+
+  it("files screenshots under the member", () => {
+    expect(proofFolder("c1", "kai")).toBe("clubs/c1/payProofs/kai/");
+  });
+
+  it("deletes the screenshot with its order", () => {
+    expect(staleProof("c1", withProof, undefined)).toBe(path);
+  });
+
+  it("keeps it while the order lives on", () => {
+    expect(staleProof("c1", withProof, { ...withProof, status: "confirmed" })).toBeNull();
+    expect(staleProof("c1", withProof, { ...withProof, status: "cancelled" })).toBeNull();
+    expect(staleProof("c1", undefined, withProof)).toBeNull();
+    expect(staleProof("c1", base, undefined)).toBeNull();
+  });
+
+  it("deletes the old one when it's replaced", () => {
+    expect(staleProof("c1", withProof, { ...withProof, proofPath: "clubs/c1/payProofs/kai/18-cd.jpg" })).toBe(path);
+  });
+
+  it("never deletes outside the member's own folder", () => {
+    expect(staleProof("c1", { ...base, proofPath: "clubs/c1/payProofs/moana/1.jpg" }, undefined)).toBeNull();
+    expect(staleProof("c1", { ...base, proofPath: "clubs/c1/payments/qr-1.jpg" }, undefined)).toBeNull();
+    expect(staleProof("c1", { ...base, proofPath: "clubs/c1/payProofs/kai/../../logo.jpg" }, undefined)).toBeNull();
   });
 });

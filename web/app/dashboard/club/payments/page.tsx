@@ -56,6 +56,8 @@ import {
   type PayMethodKind,
   type PayOrder,
   type PayOrderStatus,
+  proofRequired,
+  uploadPayProof,
 } from "@/lib/payments";
 
 type Tab = "pay" | "orders" | "dues" | "items" | "methods";
@@ -363,6 +365,9 @@ function Checkout({
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState<string | null>(null);
+  const [proof, setProof] = useState<File | null>(null);
+  const proofPreview = useMemo(() => (proof ? URL.createObjectURL(proof) : null), [proof]);
+  useEffect(() => () => { if (proofPreview) URL.revokeObjectURL(proofPreview); }, [proofPreview]);
 
   const option = item.options?.length
     ? picked && item.options.includes(picked)
@@ -375,6 +380,7 @@ function Checkout({
   const total = item.priceCents * qty;
   const memo = paymentMemo(item.title, myName, option, qty);
   const method = methods.find((m) => m.id === methodId) ?? methods[0];
+  const needProof = proofRequired(method);
   const soldOut = left === 0;
 
   const copy = async (text: string, key: string) => {
@@ -388,10 +394,15 @@ function Checkout({
   };
 
   const submit = async () => {
+    if (needProof && !proof) {
+      onError(`Attach a screenshot of your ${method ? payMethodName(method) : ""} payment first, so your treasurer can match it up.`);
+      return;
+    }
     if (!confirm(`Only continue once you've sent ${formatMoney(total)}${method ? ` via ${payMethodName(method)}` : ""}. Your treasurer will confirm when it arrives.`)) return;
     setSaving(true);
     try {
-      await createPayOrder(clubId, { uid, name: myName, item, option, qty, method: method?.kind ?? "other", note });
+      const uploaded = proof ? await uploadPayProof(clubId, proof) : undefined;
+      await createPayOrder(clubId, { uid, name: myName, item, option, qty, method: method?.kind ?? "other", note, proof: uploaded });
       alert("Mahalo! Your treasurer has been told.");
       onBack();
     } catch (e) {
@@ -502,6 +513,41 @@ function Checkout({
           </div>
 
           <h3 style={{ ...sectionTitle, margin: "8px 0 0" }}>2 · Tell your treasurer</h3>
+          <div
+            className="card"
+            style={{ display: "flex", gap: 12, alignItems: "center", border: `1.5px dashed ${needProof && !proof ? "var(--aqua)" : "var(--line)"}` }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            {proofPreview && <img src={proofPreview} alt="Your payment screenshot" style={{ width: 56, height: 84, objectFit: "cover", borderRadius: 6, border: "1px solid var(--line)" }} />}
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <strong style={{ fontSize: 14 }}>
+                {proof ? "📎 Payment screenshot attached" : `📎 Attach a screenshot of your payment${needProof ? "" : " (optional)"}`}
+              </strong>
+              <div className="muted" style={{ fontSize: 13 }}>
+                {proof
+                  ? "Your treasurer will see it with your payment."
+                  : needProof
+                    ? `Required for ${method ? payMethodName(method) : "this"}: your treasurer uses it to confirm you paid.`
+                    : "Helps your treasurer match it up quickly."}
+              </div>
+              <div style={{ display: "flex", gap: 14, marginTop: 6 }}>
+                <label style={{ ...linkBtn, cursor: "pointer" }}>
+                  {proof ? "Change" : "Choose image"}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) setProof(f);
+                    }}
+                  />
+                </label>
+                {proof && <button style={{ ...linkBtn, color: "var(--danger)" }} onClick={() => setProof(null)}>Remove</button>}
+              </div>
+            </div>
+          </div>
           <textarea
             style={{ ...inp, minHeight: 60 }}
             placeholder="Note (optional), e.g. sent from Mom's account"
@@ -510,7 +556,7 @@ function Checkout({
             onChange={(e) => setNote(e.target.value)}
           />
           <button style={{ ...primaryBtn, background: "var(--success)", padding: "12px 18px", fontSize: 15 }} disabled={saving} onClick={() => void submit()}>
-            {saving ? "Saving…" : `✅ I paid ${formatMoney(total)}`}
+            {saving ? (proof ? "Uploading…" : "Saving…") : `✅ I paid ${formatMoney(total)}`}
           </button>
         </div>
       )}
@@ -539,6 +585,7 @@ function OrdersTab({
 }) {
   const [filter, setFilter] = useState<"pending" | "confirmed" | "all">("pending");
   const [recording, setRecording] = useState(false);
+  const [viewing, setViewing] = useState<PayOrder | null>(null);
   const sorted = useMemo(() => sortOrders(orders ?? []), [orders]);
   if (!orders) return <p className="muted">Loading…</p>;
   const totals = orderTotals(orders);
@@ -573,6 +620,42 @@ function OrdersTab({
         </span>
       </div>
 
+      {viewing?.proofUrl && (
+        <div
+          role="dialog"
+          aria-label="Payment screenshot"
+          onClick={() => setViewing(null)}
+          style={{ position: "fixed", inset: 0, zIndex: 1000, background: "rgba(5,12,20,0.88)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+        >
+          <div onClick={(e) => e.stopPropagation()} className="card" style={{ maxWidth: 520, width: "100%", maxHeight: "100%", display: "grid", gap: 10, gridTemplateRows: "auto minmax(0, 1fr) auto" }}>
+            <div>
+              <strong>{viewing.name} · {formatMoney(viewing.totalCents)}</strong>
+              <div className="muted" style={{ fontSize: 13 }}>
+                {viewing.itemTitle}{viewing.option ? ` (${viewing.option})` : ""} · {orderMethodLabel(viewing.method)} · {new Date(viewing.createdAt).toLocaleDateString()}
+              </div>
+            </div>
+            <a href={viewing.proofUrl} target="_blank" rel="noopener noreferrer" style={{ minHeight: 0, display: "flex" }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={viewing.proofUrl} alt={`${viewing.name}'s payment screenshot`} style={{ width: "100%", maxHeight: "70vh", objectFit: "contain", borderRadius: 8, background: "#fff" }} />
+            </a>
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              {viewing.status === "pending" && (
+                <button
+                  style={{ ...primaryBtn, background: "var(--success)" }}
+                  onClick={() => {
+                    void setPayOrderStatus(clubId, viewing.id, "confirmed", uid).catch(fail);
+                    setViewing(null);
+                  }}
+                >
+                  ✓ Confirm received
+                </button>
+              )}
+              <button style={ghostBtn} onClick={() => setViewing(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {recording && (
         <RecordForm
           clubId={clubId}
@@ -604,7 +687,19 @@ function OrdersTab({
                     {o.recordedBy && <div className="muted" style={{ fontSize: 12 }}>Recorded by treasurer</div>}
                   </td>
                   <td style={{ ...td, fontWeight: 700 }}>{formatMoney(o.totalCents)}</td>
-                  <td style={td}>{orderMethodLabel(o.method)}</td>
+                  <td style={td}>
+                    {orderMethodLabel(o.method)}
+                    {o.proofUrl && (
+                      <button
+                        onClick={() => setViewing(o)}
+                        title="View payment screenshot"
+                        style={{ display: "block", marginTop: 4, padding: 0, border: "1px solid var(--line)", borderRadius: 4, background: "none", cursor: "zoom-in" }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={o.proofUrl} alt={`${o.name}'s payment screenshot`} style={{ width: 36, height: 54, objectFit: "cover", display: "block", borderRadius: 3 }} />
+                      </button>
+                    )}
+                  </td>
                   <td style={{ ...td, color: "var(--muted)", whiteSpace: "nowrap" }}>{new Date(o.createdAt).toLocaleDateString()}</td>
                   <td style={td}><Chip status={o.status} /></td>
                   <td style={{ ...td, whiteSpace: "nowrap", textAlign: "right" }}>
@@ -1051,6 +1146,7 @@ function MethodsTab({ clubId, methods, onError }: { clubId: string; methods: Pay
               </div>
               {(m.handle || m.url) && <div style={{ marginTop: 6, wordBreak: "break-all" }}>{m.handle || m.url}</div>}
               {m.instructions && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>{m.instructions}</div>}
+              {proofRequired(m) && <div className="muted" style={{ fontSize: 13, marginTop: 6 }}>📎 Screenshot required with “I paid”</div>}
               {/* eslint-disable-next-line @next/next/no-img-element */}
               {m.qrUrl && <img src={m.qrUrl} alt="QR code" style={{ width: 96, height: 96, objectFit: "contain", background: "#fff", borderRadius: 8, marginTop: 8 }} />}
             </div>
@@ -1083,6 +1179,7 @@ function MethodForm({
   const [label, setLabel] = useState(method?.label ?? "");
   const [instructions, setInstructions] = useState(method?.instructions ?? "");
   const [qrUrl, setQrUrl] = useState<string | undefined>(method?.qrUrl);
+  const [requireProof, setRequireProof] = useState<boolean | undefined>(method?.requireProof);
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
   const info = PAY_METHOD_INFO[kind];
@@ -1093,7 +1190,7 @@ function MethodForm({
     if (kind === "other" && !instructions.trim()) return onError("Tell members how to pay.");
     setSaving(true);
     try {
-      await onSave({ kind, handle: info.handleLabel ? handle : undefined, url: kind === "link" ? url : undefined, label, instructions, qrUrl });
+      await onSave({ kind, handle: info.handleLabel ? handle : undefined, url: kind === "link" ? url : undefined, label, instructions, qrUrl, requireProof });
     } catch (e) {
       onError(e instanceof Error ? e.message : "Couldn't save.");
     } finally {
@@ -1150,6 +1247,20 @@ function MethodForm({
           {kind === "zelle" && <span className="muted" style={{ fontSize: 12, flexBasis: "100%" }}>In your bank app: Zelle → your QR code → screenshot it.</span>}
         </div>
       )}
+      <label style={{ display: "flex", gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
+        <input
+          type="checkbox"
+          checked={proofRequired({ kind, requireProof })}
+          onChange={(e) => setRequireProof(e.target.checked)}
+          style={{ marginTop: 3 }}
+        />
+        <span>
+          <strong style={{ fontSize: 14 }}>Require a payment screenshot</strong>
+          <span className="muted" style={{ display: "block", fontSize: 13 }}>
+            Members attach a screenshot of the payment when they tap “I paid”. Handy when there&apos;s no other way to check.
+          </span>
+        </span>
+      </label>
       <input style={inp} placeholder={`Display name (optional), default “${info.name}”`} maxLength={40} value={label} onChange={(e) => setLabel(e.target.value)} />
       <div style={{ display: "flex", gap: 8 }}>
         <button style={primaryBtn} disabled={saving || uploading} onClick={() => void save()}>{saving ? "Saving…" : "Save"}</button>

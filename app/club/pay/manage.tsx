@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import { useMemo, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Image } from "expo-image";
 import { clubIsPro } from "@/models/club";
 import {
   canManagePayments,
@@ -12,6 +13,7 @@ import {
   PAY_ITEM_KIND_INFO,
   PAY_METHOD_INFO,
   payMethodName,
+  proofRequired,
   remainingStock,
   sortOrders,
   sortPayItems,
@@ -44,6 +46,7 @@ import { Button } from "@/ui/Button";
 import { GradientCard } from "@/ui/GradientCard";
 import { ItemEditor } from "@/ui/payments/ItemEditor";
 import { MethodEditor } from "@/ui/payments/MethodEditor";
+import { ProofViewer } from "@/ui/payments/ProofViewer";
 import { ProLock } from "@/ui/payments/ProLock";
 import { RecordPayment } from "@/ui/payments/RecordPayment";
 import { StatusChip } from "@/ui/payments/StatusChip";
@@ -84,6 +87,7 @@ export default function ManagePaymentsScreen() {
   const [methodEditor, setMethodEditor] = useState<{ method: PayMethod | null } | null>(null);
   const [recording, setRecording] = useState<{ uid?: string; itemId?: string } | null>(null);
   const [openDues, setOpenDues] = useState<string | null>(null);
+  const [proofOrder, setProofOrder] = useState<PayOrder | null>(null);
 
   useEffect(() => {
     if (!live) return;
@@ -121,6 +125,7 @@ export default function ManagePaymentsScreen() {
 
   const orderActions = (o: PayOrder) => {
     const buttons: { text: string; style?: "cancel" | "destructive"; onPress?: () => void }[] = [];
+    if (o.proofUrl) buttons.push({ text: "📎 View screenshot", onPress: () => setProofOrder(o) });
     if (o.status !== "confirmed") buttons.push({ text: "✅ Confirm received", onPress: () => confirm(o) });
     if (o.status !== "pending")
       buttons.push({
@@ -146,6 +151,7 @@ export default function ManagePaymentsScreen() {
       `${formatMoney(o.totalCents)} via ${methodLabel(o.method)}`,
       new Date(o.createdAt).toLocaleString(),
       o.recordedBy ? "Recorded by a treasurer" : "",
+      o.proofUrl ? "📎 Screenshot attached" : "",
       o.note ? `“${o.note}”` : "",
     ]
       .filter(Boolean)
@@ -281,6 +287,11 @@ export default function ManagePaymentsScreen() {
                 </Text>
                 {!!o.note && <Text style={styles.rowNote} numberOfLines={2}>“{o.note}”</Text>}
               </View>
+              {!!o.proofUrl && (
+                <Pressable hitSlop={6} onPress={() => setProofOrder(o)} accessibilityLabel={`View ${o.name}'s payment screenshot`}>
+                  <Image source={{ uri: o.proofUrl }} style={styles.proofThumb} contentFit="cover" />
+                </Pressable>
+              )}
               <Text style={styles.amount}>{formatMoney(o.totalCents)}</Text>
               {o.status === "pending" ? (
                 <Pressable hitSlop={8} onPress={() => confirm(o)} style={styles.confirmBtn}>
@@ -294,7 +305,9 @@ export default function ManagePaymentsScreen() {
         </GradientCard>
       )}
       {filter === "pending" && shown.length > 0 && (
-        <Text style={styles.hint}>Tap ✓ once the money shows up in your account. Tap a row for more.</Text>
+        <Text style={styles.hint}>
+          Tap ✓ once the money shows up in your account. Tap a screenshot to check it, or a row for more.
+        </Text>
       )}
     </>
   );
@@ -358,6 +371,7 @@ export default function ManagePaymentsScreen() {
                 <Text style={styles.rowMeta} numberOfLines={1}>
                   {m.handle || m.url || m.instructions || ""}
                   {m.qrUrl ? " · QR code" : ""}
+                  {proofRequired(m) ? " · 📎 screenshot required" : ""}
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.muted} />
@@ -455,6 +469,15 @@ export default function ManagePaymentsScreen() {
           });
         }}
       />
+      <ProofViewer
+        order={proofOrder}
+        methodLabel={proofOrder ? methodLabel(proofOrder.method) : undefined}
+        onClose={() => setProofOrder(null)}
+        onConfirm={(o) => {
+          confirm(o);
+          setProofOrder(null);
+        }}
+      />
     </ScreenBackground>
   );
 }
@@ -524,6 +547,7 @@ const styles = StyleSheet.create({
   rowEmoji: { fontSize: 22 },
   rowTitle: { fontSize: type.size.md, fontWeight: type.weight.bold, color: colors.ink },
   rowMeta: { fontSize: type.size.xs, color: colors.muted, marginTop: 2, lineHeight: 16 },
+  proofThumb: { width: 30, height: 44, borderRadius: 4, backgroundColor: colors.bgSoft, borderWidth: 1, borderColor: colors.line },
   rowNote: { fontSize: type.size.xs, color: colors.inkSoft, marginTop: 2, fontStyle: "italic" },
   inactive: { color: colors.muted },
   amount: { fontSize: type.size.md, fontWeight: type.weight.heavy, color: colors.ink, ...type.mono },
