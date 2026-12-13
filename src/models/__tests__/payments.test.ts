@@ -12,6 +12,7 @@ import {
   remainingStock,
   sortOrders,
   sortPayItems,
+  proofRequired,
 } from "../payments";
 
 describe("money", () => {
@@ -151,5 +152,19 @@ describe("sorting + access", () => {
     expect(canManagePayments("member", { treasurer: true })).toBe(true);
     expect(canManagePayments("member", {})).toBe(false);
     expect(canManagePayments(null, null)).toBe(false);
+  });
+});
+
+describe("proofRequired", () => {
+  it("asks for a screenshot for Zelle unless the club turned it off", () => {
+    expect(proofRequired({ kind: "zelle" })).toBe(true);
+    expect(proofRequired({ kind: "zelle", requireProof: false })).toBe(false);
+  });
+  it("doesn't for others unless the club turned it on", () => {
+    expect(proofRequired({ kind: "venmo" })).toBe(false);
+    expect(proofRequired({ kind: "other", requireProof: true })).toBe(true);
+  });
+  it("is off with no method", () => {
+    expect(proofRequired(undefined)).toBe(false);
   });
 });

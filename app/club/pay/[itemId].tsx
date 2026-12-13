@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import * as FileSystem from "expo-file-system/legacy";
 import { Image } from "expo-image";
+import * as ImagePicker from "expo-image-picker";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import * as Sharing from "expo-sharing";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +28,7 @@ import {
   payLink,
   payMethodName,
   paymentMemo,
+  proofRequired,
   remainingStock,
   sortPayMethods,
   type PayItem,
@@ -40,6 +42,7 @@ import {
   subscribePayItems,
   subscribePayMethods,
   subscribePayOrders,
+  uploadPayProof,
 } from "@/services/paymentService";
 import { AnimatedPressable } from "@/ui/AnimatedPressable";
 import { Button } from "@/ui/Button";
@@ -72,6 +75,7 @@ export default function PayItemScreen() {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [qrOpen, setQrOpen] = useState<string | null>(null);
+  const [proof, setProof] = useState<ImagePicker.ImagePickerAsset | null>(null);
 
   useEffect(() => {
     if (!clubId || !pro) return;
@@ -88,6 +92,7 @@ export default function PayItemScreen() {
 
   const item = items?.find((i) => i.id === itemId);
   const method = methods.find((m) => m.id === methodId) ?? methods[0];
+  const needProof = proofRequired(method);
 
   // Until they pick, the first size that's still in stock.
   const option = item?.options?.length
@@ -151,8 +156,24 @@ export default function PayItemScreen() {
     }
   };
 
+  const pickProof = async () => {
+    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"], quality: 0.8 });
+    if (!result.canceled && result.assets[0]) setProof(result.assets[0]);
+  };
+
   const submit = () => {
     const methodLabel = method ? payMethodName(method) : "your usual way";
+    if (needProof && !proof) {
+      Alert.alert(
+        "Add a screenshot",
+        `Your club asks for a screenshot of your ${methodLabel} payment so the treasurer can match it up. Take one in your bank app once it's sent.`,
+        [
+          { text: "Later", style: "cancel" },
+          { text: "Choose screenshot", onPress: pickProof },
+        ],
+      );
+      return;
+    }
     Alert.alert(
       `Sent ${formatMoney(total)}?`,
       `Only tap this once you've paid via ${methodLabel}. Your treasurer will confirm when it arrives.`,
@@ -163,6 +184,9 @@ export default function PayItemScreen() {
           onPress: async () => {
             setSaving(true);
             try {
+              const uploaded = proof
+                ? await uploadPayProof(club.id, proof.uri, proof.mimeType ?? "image/jpeg")
+                : undefined;
               await createPayOrder(club.id, {
                 uid,
                 name: myName,
@@ -171,6 +195,7 @@ export default function PayItemScreen() {
                 qty,
                 method: method?.kind ?? "other",
                 note,
+                proof: uploaded,
               });
               Alert.alert("Mahalo! 🤙", "Your treasurer has been told. You'll get a notification when it's confirmed.");
               router.back();
@@ -322,6 +347,37 @@ export default function PayItemScreen() {
             </Pressable>
 
             <Text style={styles.section}>2 · TELL YOUR TREASURER</Text>
+            {proof ? (
+              <GradientCard padded style={styles.proofCard}>
+                <Image source={{ uri: proof.uri }} style={styles.proofThumb} contentFit="cover" />
+                <View style={styles.flex}>
+                  <Text style={styles.proofTitle}>📎 Payment screenshot</Text>
+                  <Text style={styles.muted}>Your treasurer will see this with your payment.</Text>
+                  <View style={styles.proofActions}>
+                    <Pressable onPress={pickProof} hitSlop={8}>
+                      <Text style={styles.proofLink}>Change</Text>
+                    </Pressable>
+                    <Pressable onPress={() => setProof(null)} hitSlop={8}>
+                      <Text style={[styles.proofLink, styles.proofRemove]}>Remove</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </GradientCard>
+            ) : (
+              <Pressable style={[styles.proofAdd, needProof && styles.proofAddNeeded]} onPress={pickProof}>
+                <Ionicons name="image-outline" size={22} color={colors.ocean} />
+                <View style={styles.flex}>
+                  <Text style={styles.proofTitle}>
+                    Attach a screenshot of your payment{needProof ? "" : " (optional)"}
+                  </Text>
+                  <Text style={styles.muted}>
+                    {needProof
+                      ? `Required for ${method ? payMethodName(method) : "this"}: your treasurer uses it to confirm you paid.`
+                      : "Helps your treasurer match it up quickly."}
+                  </Text>
+                </View>
+              </Pressable>
+            )}
             <TextInput
               style={styles.note}
               placeholder="Note (optional), e.g. sent from Mom's account"
@@ -331,7 +387,7 @@ export default function PayItemScreen() {
               multiline
             />
             <Button
-              title={saving ? "Saving…" : `✅ I paid ${formatMoney(total)}`}
+              title={saving ? (proof ? "Uploading…" : "Saving…") : `✅ I paid ${formatMoney(total)}`}
               gradient="aqua"
               glow
               disabled={saving}
@@ -448,6 +504,24 @@ const styles = StyleSheet.create({
   },
   memoLabel: { fontSize: type.size.xs, color: colors.muted, fontWeight: type.weight.bold },
   memoText: { fontSize: type.size.md, color: colors.ink, fontWeight: type.weight.bold, marginTop: 2 },
+  proofAdd: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.md,
+    padding: spacing.md,
+    borderRadius: radii.md,
+    borderWidth: 1.5,
+    borderStyle: "dashed",
+    borderColor: colors.line,
+    backgroundColor: colors.white,
+  },
+  proofAddNeeded: { borderColor: colors.ocean },
+  proofCard: { flexDirection: "row", alignItems: "center", gap: spacing.md },
+  proofThumb: { width: 64, height: 96, borderRadius: radii.sm, backgroundColor: colors.bgSoft },
+  proofTitle: { fontSize: type.size.sm, fontWeight: "700", color: colors.ink, marginBottom: 2 },
+  proofActions: { flexDirection: "row", gap: spacing.lg, marginTop: spacing.xs },
+  proofLink: { fontSize: type.size.sm, fontWeight: "700", color: colors.ocean },
+  proofRemove: { color: colors.danger },
   note: {
     backgroundColor: colors.white,
     borderRadius: radii.md,

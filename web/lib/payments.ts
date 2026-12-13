@@ -42,6 +42,9 @@ export interface PayMethod {
   instructions?: string;
   /** Overrides the default name ("Zelle", "Venmo"...). */
   label?: string;
+  /** Members must attach a screenshot of the payment to "I paid".
+   *  Absent: on for Zelle (no receipt link to check), off otherwise. */
+  requireProof?: boolean;
   order: number;
   createdAt: string;
 }
@@ -94,6 +97,10 @@ export interface PayOrder {
   note?: string;
   /** Set when a treasurer entered it for someone (cash at practice). */
   recordedBy?: string;
+  /** Screenshot of the payment, uploaded through uploadPayProof. */
+  proofUrl?: string;
+  /** Its Storage path, so it can be deleted with the order. */
+  proofPath?: string;
   createdAt: string;
   updatedAt: string;
   confirmedAt?: string;
@@ -130,6 +137,15 @@ export const PAY_ITEM_KIND_INFO: Record<PayItemKind, { name: string; emoji: stri
 };
 
 export const ORDER_METHOD_CASH = "cash";
+
+/** Does "I paid" need a screenshot of the payment for this method? */
+export function proofRequired(m: Pick<PayMethod, "kind" | "requireProof"> | null | undefined): boolean {
+  if (!m) return false;
+  return m.requireProof ?? m.kind === "zelle";
+}
+
+/** Payment screenshots, after resizing, must fit in this. */
+export const PROOF_MAX_BYTES = 3 * 1024 * 1024;
 
 export function payMethodName(m: Pick<PayMethod, "kind" | "label">): string {
   return m.label?.trim() || PAY_METHOD_INFO[m.kind]?.name || "Payment";
@@ -399,12 +415,14 @@ export interface PayMethodDraft {
   qrUrl?: string;
   instructions?: string;
   label?: string;
+  requireProof?: boolean;
 }
 
 export async function addPayMethod(clubId: string, d: PayMethodDraft, order: number): Promise<void> {
   await addDoc(methodsCol(clubId), {
     kind: d.kind,
     ...optional({ handle: d.handle, url: d.url, qrUrl: d.qrUrl, instructions: d.instructions, label: d.label }),
+    ...(d.requireProof !== undefined ? { requireProof: d.requireProof } : {}),
     order,
     createdAt: nowIso(),
   });
@@ -419,6 +437,7 @@ export async function updatePayMethod(clubId: string, id: string, d: PayMethodDr
     qrUrl: set(d.qrUrl),
     instructions: set(d.instructions),
     label: set(d.label),
+    requireProof: d.requireProof ?? deleteField(),
   });
 }
 
@@ -486,6 +505,42 @@ export async function deletePayItem(clubId: string, id: string): Promise<void> {
   await deleteDoc(doc(itemsCol(clubId), id));
 }
 
+/** Read a picked image, shrunk to a JPEG no wider/taller than `max` px when
+ *  the browser can decode it (phone photos are often 5+ MB). */
+async function imageAsBase64(file: File, max: number): Promise<{ base64: string; contentType: string }> {
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(bmp.width * scale);
+    canvas.height = Math.round(bmp.height * scale);
+    canvas.getContext("2d")?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL("image/jpeg", 0.85);
+    return { base64: dataUrl.split(",")[1] ?? "", contentType: "image/jpeg" };
+  } catch {
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Choose a JPG, PNG or WebP image.");
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
+      r.onerror = () => reject(new Error("Couldn't read that file."));
+      r.readAsDataURL(file);
+    });
+    return { base64, contentType: file.type };
+  }
+}
+
+/** Upload a screenshot of a payment for "I paid", via uploadPayProof. */
+export async function uploadPayProof(clubId: string, file: File): Promise<{ url: string; path: string }> {
+  const { base64, contentType } = await imageAsBase64(file, 1600);
+  if (base64.length * 0.75 > PROOF_MAX_BYTES) throw new Error("That image is too large. Try a screenshot instead.");
+  const fn = httpsCallable<{ clubId: string; base64: string; contentType: string }, { url: string; path: string }>(
+    getFunctions(firebaseApp),
+    "uploadPayProof",
+  );
+  const { data } = await fn({ clubId, base64, contentType });
+  return data;
+}
+
 export interface NewOrder {
   uid: string;
   name: string;
@@ -496,6 +551,8 @@ export interface NewOrder {
   note?: string;
   recordedBy?: string;
   status?: PayOrderStatus;
+  /** Payment screenshot from uploadPayProof. */
+  proof?: { url: string; path: string };
 }
 
 export async function createPayOrder(clubId: string, o: NewOrder): Promise<void> {
@@ -515,6 +572,7 @@ export async function createPayOrder(clubId: string, o: NewOrder): Promise<void>
     status,
     ...optional({ note: o.note?.slice(0, 120) }),
     ...(o.recordedBy ? { recordedBy: o.recordedBy } : {}),
+    ...(o.proof ? { proofUrl: o.proof.url, proofPath: o.proof.path } : {}),
     ...(o.recordedBy && status === "confirmed" ? { confirmedAt: now, confirmedBy: o.recordedBy } : {}),
     createdAt: now,
     updatedAt: now,

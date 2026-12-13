@@ -2,12 +2,13 @@ import { Ionicons } from "@expo/vector-icons";
 import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Alert, Modal, Pressable, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import {
   PAY_HANDLE_MAX,
   PAY_INSTRUCTIONS_MAX,
   PAY_METHOD_INFO,
+  proofRequired,
   type PayMethod,
   type PayMethodKind,
 } from "@/models/payments";
@@ -48,6 +49,8 @@ export function MethodEditor({
   const [label, setLabel] = useState("");
   const [instructions, setInstructions] = useState("");
   const [qrUrl, setQrUrl] = useState<string | undefined>();
+  /** Undefined until the treasurer flips it: then the default for the kind. */
+  const [requireProof, setRequireProof] = useState<boolean | undefined>();
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -59,6 +62,7 @@ export function MethodEditor({
     setLabel(method?.label ?? "");
     setInstructions(method?.instructions ?? "");
     setQrUrl(method?.qrUrl);
+    setRequireProof(method?.requireProof);
   }, [visible, method]);
 
   const info = PAY_METHOD_INFO[kind];
@@ -97,6 +101,7 @@ export function MethodEditor({
         label,
         instructions,
         qrUrl,
+        requireProof,
       });
       onClose();
     } catch (e) {
@@ -206,6 +211,21 @@ export function MethodEditor({
             </>
           )}
 
+          <View style={styles.proofRow}>
+            <View style={styles.proofText}>
+              <Text style={styles.proofTitle}>Require a payment screenshot</Text>
+              <Text style={styles.proofHint}>
+                Members attach a screenshot of the payment when they tap “I paid”. Handy when there’s no other way to check.
+              </Text>
+            </View>
+            <Switch
+              value={proofRequired({ kind, requireProof })}
+              onValueChange={setRequireProof}
+              trackColor={{ true: colors.ocean, false: colors.line }}
+              accessibilityLabel="Require a payment screenshot"
+            />
+          </View>
+
           <Text style={styles.label}>Display name (optional)</Text>
           <TextInput
             style={styles.input}
@@ -244,5 +264,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.white,
   },
   qrBtnText: { fontSize: type.size.md, fontWeight: type.weight.bold, color: colors.ocean },
+  proofRow: { flexDirection: "row", alignItems: "center", gap: spacing.md, marginTop: spacing.lg },
+  proofText: { flex: 1 },
+  proofTitle: { fontSize: type.size.md, fontWeight: type.weight.bold, color: colors.ink },
+  proofHint: { fontSize: type.size.sm, color: colors.muted, marginTop: 2, lineHeight: 18 },
   remove: { fontSize: type.size.sm, color: colors.danger, fontWeight: type.weight.bold },
 });
