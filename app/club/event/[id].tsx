@@ -1,7 +1,7 @@
 import DateTimePicker from "@react-native-community/datetimepicker";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -25,7 +25,6 @@ import {
   deleteEvent,
   createEvent,
   updateEvent,
-  updateBoatAssignments,
 } from "@/services/clubService";
 import { useClub } from "@/services/clubStore";
 import { syncEventReminders } from "@/services/eventReminders";
@@ -67,6 +66,25 @@ import type { SharedSession } from "@/models/sharedSessions";
 import { subscribeEventShares } from "@/services/sharedSessionService";
 import { colors, radii, spacing, type } from "@/ui/theme";
 import { ModalKeyboardView } from "@/ui/ModalKeyboardView";
+import { AutoFillSheet } from "@/ui/lineup/AutoFillSheet";
+import {
+  clearEmptyPins,
+  lineupIsEmpty,
+  occupantKey,
+  reshapeBoats,
+  seatLabel,
+  seatKey,
+  setPinned,
+  type LineupDraft,
+  type Paddler,
+} from "@/models/lineup";
+import {
+  discardLineupDraft,
+  publishLineup,
+  reshapeLineupDraft,
+  saveLineupDraft,
+  subscribeLineupDraft,
+} from "@/services/lineupService";
 
 /** One-line summary of a boat's crew, shown under the picker. */
 function describeBoat(t: BoatType): string {
@@ -203,6 +221,42 @@ function EventDetail({
   const atCapacity =
     event?.maxParticipants != null && goingCount >= event.maxParticipants && myRsvp !== "going";
 
+  // Lineup draft (staff only; the rules hide it from paddlers).
+  const [draft, setDraft] = useState<LineupDraft | null>(null);
+  const [lineupBusy, setLineupBusy] = useState(false);
+  const [autoFillIdx, setAutoFillIdx] = useState<number | null>(null);
+  useEffect(() => {
+    if (!isAdmin || !clubId || !eventId) return;
+    return subscribeLineupDraft(clubId, eventId, setDraft);
+  }, [isAdmin, clubId, eventId]);
+
+  const publishedBoats = useMemo(() => event?.boatAssignments ?? [], [event?.boatAssignments]);
+  /** What staff are editing: the draft if there is one, else the posted lineup. */
+  const editBoats = useMemo(
+    () => (isAdmin ? (draft?.boats ?? publishedBoats) : publishedBoats),
+    [isAdmin, draft, publishedBoats],
+  );
+
+  /** Who auto-fill may seat in a boat: going members in RSVP order, then
+   *  their guests, minus anyone already sitting in another boat. */
+  const autoFillPool = useMemo((): Omit<Paddler, "kg">[] => {
+    if (autoFillIdx === null || !event) return [];
+    const elsewhere = new Set(
+      editBoats.flatMap((b, bi) => (bi === autoFillIdx ? [] : b.seats.map(seatKey).filter((k): k is string => !!k))),
+    );
+    const occupants: SeatOccupant[] = [
+      ...event.rsvps.filter((r) => r.status === "going").map((r) => ({ uid: r.uid })),
+      ...seatableGuests(event.rsvps).map((g) => ({ guest: g })),
+    ];
+    return occupants
+      .map((o) => ({
+        key: occupantKey(o),
+        occupant: o,
+        side: "uid" in o ? members.find((m) => m.uid === o.uid)?.paddleSide : undefined,
+      }))
+      .filter((p) => !elsewhere.has(p.key));
+  }, [autoFillIdx, event, editBoats, members]);
+
   useEffect(() => {
     if (!clubId || !eventId) return;
     getEvent(clubId, eventId)
@@ -291,25 +345,99 @@ function EventDetail({
     ]);
   };
 
+  /**
+   * Staff edit a draft; paddlers only see event.boatAssignments, which
+   * changes when a coach taps Publish (and that sends the seat pushes).
+   */
+  const saveDraft = async (next: BoatAssignment[]) => {
+    if (!me) return;
+    const before = draft;
+    setDraft({ boats: next, updatedAt: new Date().toISOString(), updatedBy: me.uid });
+    try {
+      await saveLineupDraft(clubId, eventId, next, me.uid);
+    } catch (e) {
+      setDraft(before);
+      Alert.alert("Couldn't save", e instanceof Error ? e.message : "Check your connection and try again.");
+    }
+  };
+
   /** Seat a member, seat a guest, or clear the seat. See assignSeat: someone
-   *  already seated is moved, not duplicated. */
+   *  already seated is moved, not duplicated. A hand-placed paddler in a
+   *  dragon boat is pinned, so auto-fill leaves them where the coach put them. */
   const handleAssignSeat = async (occupant: SeatOccupant | null) => {
     if (!event || assignTarget === null) return;
-    const boats = assignSeat(
-      event.boatAssignments ?? [],
-      assignTarget.boatIdx,
-      assignTarget.seatIdx,
-      occupant,
-    );
+    const { boatIdx, seatIdx } = assignTarget;
+    // A seat someone was moved out of shouldn't stay pinned.
+    let next = clearEmptyPins(assignSeat(editBoats, boatIdx, seatIdx, occupant));
+    const boat = next[boatIdx];
+    if (occupant && boat && specForBoat(boat)?.paired) next = setPinned(next, boatIdx, seatIdx, true);
     setAssignTarget(null);
-    await applyOptimistic({ ...event, boatAssignments: boats }, () =>
-      updateBoatAssignments(clubId, eventId, boats),
+    await saveDraft(next);
+  };
+
+  const handleTogglePin = async () => {
+    if (assignTarget === null) return;
+    const seat = editBoats[assignTarget.boatIdx]?.seats[assignTarget.seatIdx];
+    if (!seat) return;
+    const next = setPinned(editBoats, assignTarget.boatIdx, assignTarget.seatIdx, !seat.pinned);
+    setAssignTarget(null);
+    await saveDraft(next);
+  };
+
+  const handlePublish = () => {
+    if (!draft || !me) return;
+    const empty = lineupIsEmpty(draft.boats);
+    Alert.alert(
+      "Publish lineup?",
+      empty
+        ? "Nobody is seated yet. Paddlers will see empty boats."
+        : "Paddlers will see it, and everyone seated gets a notification with their seat.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Publish",
+          onPress: async () => {
+            setLineupBusy(true);
+            try {
+              await publishLineup(clubId, eventId, draft.boats, me.uid);
+              setDraft(null);
+              const fresh = await getEvent(clubId, eventId).catch(() => null);
+              if (fresh) setEvent(fresh);
+            } catch (e) {
+              Alert.alert("Couldn't publish", e instanceof Error ? e.message : "Check your connection and try again.");
+            } finally {
+              setLineupBusy(false);
+            }
+          },
+        },
+      ],
     );
+  };
+
+  const handleDiscard = () => {
+    Alert.alert("Discard draft?", "Your unpublished changes go away. Paddlers keep seeing the posted lineup.", [
+      { text: "Keep editing", style: "cancel" },
+      {
+        text: "Discard",
+        style: "destructive",
+        onPress: async () => {
+          setLineupBusy(true);
+          try {
+            await discardLineupDraft(clubId, eventId);
+            setDraft(null);
+          } catch (e) {
+            Alert.alert("Couldn't discard", e instanceof Error ? e.message : "Check your connection and try again.");
+          } finally {
+            setLineupBusy(false);
+          }
+        },
+      },
+    ]);
   };
 
   const handleAddBoat = async () => {
     if (!event) return;
-    const boats: BoatAssignment[] = [...(event.boatAssignments ?? [])];
+    const boats: BoatAssignment[] = [...editBoats];
     // Match the boat the event is already using — an added boat should be the
     // same hull, not a differently sized one. OC6 when there's nothing to copy.
     const first = boats[0];
@@ -319,11 +447,9 @@ function EventDetail({
     boats.push({
       boatName: `Boat ${boats.length + 1}`,
       boatType,
-      seats: Array.from({ length: seatCount }, (_, i) => ({ seatNumber: i + 1, uid: null })),
+      seats: Array.from({ length: seatCount }, (_, i) => ({ seatNumber: i + 1, uid: null, guest: null })),
     });
-    await applyOptimistic({ ...event, boatAssignments: boats }, () =>
-      updateBoatAssignments(clubId, eventId, boats),
-    );
+    await saveDraft(boats);
   };
 
   const memberByUid = (uid: string): ClubMember | undefined => members.find((m) => m.uid === uid);
@@ -343,7 +469,9 @@ function EventDetail({
     );
   }
 
-  const boats = event.boatAssignments ?? [];
+  const boats = editBoats;
+  // Paddlers only see a lineup once a coach has seated someone and published.
+  const showLineup = isAdmin || !lineupIsEmpty(publishedBoats);
 
   /**
    * Where someone is already sitting, for the picker rows. Assigning them
@@ -356,7 +484,7 @@ function EventDetail({
     const boat = boats[at.boatIdx]!;
     const spec = specForBoat(boat);
     const crew = spec?.crewSeats[at.seatIdx - spec.paddlerSeats];
-    const where = crew ? crew.label.toLowerCase() : `seat ${at.seatIdx + 1}`;
+    const where = crew ? crew.label.toLowerCase() : `seat ${seatLabel(boat, at.seatIdx)}`;
     return boats.length > 1 ? `in ${boat.boatName}, ${where}` : `in ${where}`;
   };
 
@@ -572,9 +700,50 @@ function EventDetail({
         </Animated.View>
 
         {/* Boat lineup */}
-        {(boats.length > 0 || isAdmin) && (
+        {!showLineup && publishedBoats.length > 0 && (
           <Animated.View entering={FadeInDown.delay(180).duration(400)}>
             <Text style={styles.sectionLabel}>LINEUP</Text>
+            <Text style={styles.lineupHint}>The coach hasn&apos;t posted the lineup yet. You&apos;ll get a notification when they do.</Text>
+          </Animated.View>
+        )}
+        {showLineup && (boats.length > 0 || isAdmin) && (
+          <Animated.View entering={FadeInDown.delay(180).duration(400)}>
+            <Text style={styles.sectionLabel}>LINEUP</Text>
+            {isAdmin && boats.length > 0 && (
+              draft ? (
+                <View style={[styles.lineupBanner, styles.lineupBannerDraft]}>
+                  <Text style={styles.lineupBannerText}>
+                    ✏️ Draft: paddlers can&apos;t see these changes until you publish.
+                  </Text>
+                  <View style={styles.lineupBannerActions}>
+                    <Button
+                      title="Discard"
+                      variant="outline"
+                      disabled={lineupBusy}
+                      onPress={handleDiscard}
+                      style={styles.flex}
+                    />
+                    <Button
+                      title={lineupBusy ? "Working…" : "Publish"}
+                      gradient="aqua"
+                      disabled={lineupBusy}
+                      onPress={handlePublish}
+                      style={styles.flex}
+                    />
+                  </View>
+                </View>
+              ) : (
+                <View style={styles.lineupBanner}>
+                  <Text style={styles.lineupBannerText}>
+                    {lineupIsEmpty(publishedBoats)
+                      ? "Not posted yet. Seat paddlers (or ✨ Auto-fill), then Publish."
+                      : event.lineupPublishedAt
+                        ? `✅ Posted ${formatPostedAt(event.lineupPublishedAt)}. Changes stay a draft until you publish again.`
+                        : "✅ Posted. Changes stay a draft until you publish again."}
+                  </Text>
+                </View>
+              )
+            )}
             {boats.map((boat, bi) => {
               const renderSeat = (
                 seat: SeatAssignment,
@@ -591,6 +760,7 @@ function EventDetail({
                 const staleGuest = guest != null && !isGuestStillGoing(guest, event?.rsvps ?? []);
                 const occupantName = assignedMember?.displayName ?? guest?.name ?? null;
                 const isMe = seat.uid === me?.uid;
+                const pinned = isAdmin && !!seat.pinned && !!occupantName;
                 return (
                   <AnimatedPressable
                     key={si}
@@ -611,6 +781,7 @@ function EventDetail({
                     >
                       {occupantName ?? "Empty"}
                     </Text>
+                    {pinned && <Text style={styles.pinMark}>📌</Text>}
                   </AnimatedPressable>
                 );
               };
@@ -634,7 +805,19 @@ function EventDetail({
 
               return (
                 <GradientCard key={bi} style={{ marginBottom: spacing.sm }}>
-                  <Text style={styles.boatName}>{boat.boatName}</Text>
+                  <View style={styles.boatHeadRow}>
+                    <Text style={[styles.boatName, styles.flex, { marginBottom: 0 }]}>{boat.boatName}</Text>
+                    {isAdmin && spec?.paired && (
+                      <Pressable
+                        onPress={() => setAutoFillIdx(bi)}
+                        style={styles.autoFillBtn}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Auto-fill ${boat.boatName}`}
+                      >
+                        <Text style={styles.autoFillText}>✨ Auto-fill</Text>
+                      </Pressable>
+                    )}
+                  </View>
                   {spec?.paired ? (
                     <View>
                       {renderCrew("bow")}
@@ -687,8 +870,31 @@ function EventDetail({
       >
         <Pressable style={styles.modalOverlay} onPress={() => setAssignTarget(null)}>
           <Pressable style={styles.modalSheet} onPress={(e) => e.stopPropagation()}>
-            <Text style={styles.modalTitle}>Assign seat</Text>
+            <Text style={styles.modalTitle}>
+              {assignTarget && boats[assignTarget.boatIdx]
+                ? `Seat ${seatLabel(boats[assignTarget.boatIdx]!, assignTarget.seatIdx)}`
+                : "Assign seat"}
+            </Text>
             <ScrollView style={styles.assignScroll}>
+              {(() => {
+                if (!assignTarget) return null;
+                const boat = boats[assignTarget.boatIdx];
+                const seat = boat?.seats[assignTarget.seatIdx];
+                const spec = boat ? specForBoat(boat) : null;
+                // Pins only matter to auto-fill, which only runs on dragon
+                // boats, and the drummer/steer never move anyway.
+                if (!seat || !(seat.uid || seat.guest) || !spec?.paired || assignTarget.seatIdx >= spec.paddlerSeats) {
+                  return null;
+                }
+                return (
+                  <Pressable style={styles.assignRow} onPress={() => void handleTogglePin()}>
+                    <Text style={styles.pinRowIcon}>📌</Text>
+                    <Text style={styles.assignName}>
+                      {seat.pinned ? "Unpin (auto-fill may move them)" : "Pin here (auto-fill won't move them)"}
+                    </Text>
+                  </Pressable>
+                );
+              })()}
               <Pressable style={styles.assignRow} onPress={() => handleAssignSeat(null)}>
                 <Ionicons name="close-circle-outline" size={20} color={colors.muted} />
                 <Text style={[styles.assignName, { color: colors.muted }]}>Clear seat</Text>
@@ -746,6 +952,23 @@ function EventDetail({
           </Pressable>
         </Pressable>
       </Modal>
+
+      <AutoFillSheet
+        visible={autoFillIdx !== null}
+        clubId={clubId}
+        boat={autoFillIdx !== null ? (boats[autoFillIdx] ?? null) : null}
+        pool={autoFillPool}
+        nameOf={(seat) =>
+          seat.uid ? (memberByUid(seat.uid)?.displayName ?? null) : (seat.guest?.name ?? null)
+        }
+        onClose={() => setAutoFillIdx(null)}
+        onApply={(boat) => {
+          const idx = autoFillIdx;
+          setAutoFillIdx(null);
+          if (idx === null) return;
+          void saveDraft(boats.map((b, i) => (i === idx ? boat : b)));
+        }}
+      />
 
       {/* Guest name modal (Alert.prompt is iOS-only, so a tiny sheet instead) */}
       <Modal
@@ -838,17 +1061,9 @@ function EventForm({
     try {
       const startAt = startDate.toISOString();
       const endAt = new Date(startDate.getTime() + 2 * 60 * 60 * 1000).toISOString();
-      const seatsPerBoat = boatSeatCount(boatType);
-      const boatAssignments: BoatAssignment[] = Array.from({ length: numBoats }, (_, i) => ({
-        boatName: initialEvent?.boatAssignments?.[i]?.boatName ?? `Boat ${i + 1}`,
-        boatType,
-        seats: Array.from({ length: seatsPerBoat }, (_, j) => ({
-          seatNumber: j + 1,
-          // Switching boat type keeps whoever already sat in a seat that still
-          // exists; seats the new boat doesn't have are dropped.
-          uid: initialEvent?.boatAssignments?.[i]?.seats[j]?.uid ?? null,
-        })),
-      }));
+      // Switching boat type keeps whoever already sat in a seat that still
+      // exists (guests too); seats the new boat doesn't have are dropped.
+      const boatAssignments: BoatAssignment[] = reshapeBoats(initialEvent?.boatAssignments, numBoats, boatType);
 
       if (mode === "edit" && initialEvent) {
         // updateDoc rejects undefined — use deleteField() to clear optional fields
@@ -863,6 +1078,8 @@ function EventForm({
           maxParticipants: maxStr.trim() ? parseInt(maxStr, 10) : (deleteField() as unknown as number),
           boatAssignments: numBoats > 0 ? boatAssignments : (deleteField() as unknown as BoatAssignment[]),
         });
+        // An open lineup draft gets the same boats, so it can still be published.
+        await reshapeLineupDraft(clubId, initialEvent.id, numBoats, boatType, me.uid);
       } else {
         await createEvent(clubId, me.uid, {
           title: title.trim(),
@@ -1055,6 +1272,16 @@ function EventForm({
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+/** "today at 6:05 PM", "Mon at 6:05 PM", or "Mar 3". */
+function formatPostedAt(iso: string): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  const days = (Date.now() - d.getTime()) / 86_400_000;
+  if (d.toDateString() === new Date().toDateString()) return `today at ${time}`;
+  if (days < 6) return `${d.toLocaleDateString(undefined, { weekday: "short" })} at ${time}`;
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function formatEventDate(startAt: string): string {
   const d = new Date(startAt);
   return (
@@ -1118,6 +1345,28 @@ const styles = StyleSheet.create({
   rosterName: { fontSize: type.size.sm, color: colors.ink, maxWidth: 80 },
 
   // Boats
+  lineupHint: { fontSize: type.size.sm, color: colors.muted, marginBottom: spacing.sm },
+  lineupBanner: {
+    backgroundColor: colors.bg,
+    borderRadius: radii.md,
+    padding: spacing.sm,
+    marginBottom: spacing.sm,
+    gap: spacing.sm,
+  },
+  lineupBannerDraft: { borderWidth: 1, borderColor: colors.gold },
+  lineupBannerText: { fontSize: type.size.sm, color: colors.ink, lineHeight: 18 },
+  lineupBannerActions: { flexDirection: "row", gap: spacing.sm },
+  boatHeadRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm, marginBottom: spacing.sm },
+  autoFillBtn: {
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    borderColor: colors.ocean,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+  },
+  autoFillText: { fontSize: type.size.xs, fontWeight: type.weight.heavy, color: colors.ocean },
+  pinMark: { fontSize: 11 },
+  pinRowIcon: { fontSize: 18, width: 32, textAlign: "center" },
   boatName: { fontSize: type.size.md, fontWeight: type.weight.heavy, color: colors.ink, marginBottom: spacing.sm },
   seatsGrid: { flexDirection: "row", flexWrap: "wrap", gap: spacing.xs },
   pairHeaderRow: { flexDirection: "row", gap: spacing.xs, marginBottom: 4 },

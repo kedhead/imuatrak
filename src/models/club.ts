@@ -236,6 +236,11 @@ export interface SeatAssignment {
    * ignoreUndefinedProperties, so an undefined field throws on write.
    */
   guest?: SeatGuest | null;
+  /**
+   * Draft lineups only: the coach placed this person by hand, so auto-fill
+   * leaves the seat alone. Stripped when the lineup is published.
+   */
+  pinned?: boolean;
 }
 
 /**
@@ -429,6 +434,9 @@ export interface ClubEvent {
   meetLocation?: string;
   maxParticipants?: number;
   boatAssignments?: BoatAssignment[];
+  /** When a coach last published the lineup (drafts are kept elsewhere). */
+  lineupPublishedAt?: string;
+  lineupPublishedBy?: string;
   createdBy: string;
   rsvps: EventRsvp[];
   linkedSessionIds: string[];
