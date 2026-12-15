@@ -432,7 +432,7 @@ export default function Settings() {
                     </View>
                     <Text style={styles.fieldHint}>Helps coaches seat you on the right side.</Text>
 
-                    <Text style={[styles.label, { marginTop: spacing.md }]}>BOAT WEIGHT ({boatUnit.toUpperCase()})</Text>
+                    <Text style={[styles.label, { marginTop: spacing.md }]}>YOUR WEIGHT · DRAGON BOAT BALANCE ({boatUnit.toUpperCase()})</Text>
                     <TextInput
                       style={styles.nameInput}
                       value={boatWeightText}
@@ -442,10 +442,10 @@ export default function Settings() {
                       keyboardType="decimal-pad"
                       returnKeyType="done"
                       maxLength={5}
-                      accessibilityLabel={`Boat weight in ${boatUnit}`}
+                      accessibilityLabel={`Your weight in ${boatUnit}, for dragon boat balance`}
                     />
                     <Text style={styles.fieldHint}>
-                      Only you and your coaches can see this. Used to balance dragon boats. Leave blank to remove it.
+                      Coaches use this to balance the weight left to right and front to back in dragon boats. Only you and your coaches can see it. Leave blank to remove it.
                     </Text>
 
                     {showBirthdayPicker && (
