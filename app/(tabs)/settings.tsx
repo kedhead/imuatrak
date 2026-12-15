@@ -7,7 +7,9 @@ import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { CRAFT_TYPES, type CraftType } from "@/models";
 import { clubGrantsAdFree, formatBirthday, paddleSideLabel, type PaddleSide } from "@/models/club";
+import { fromKg, parseWeight, toKg, WEIGHT_LIMITS, type PaddlerWeight, type WeightUnit } from "@/models/lineup";
 import { useAds } from "@/services/ads";
+import { getMyWeight, syncMyWeight } from "@/services/lineupService";
 import { signOut, watchAuth, updateDisplayName, deleteAccount, type AuthUser } from "@/services/auth";
 import { leaveClub, syncMemberDisplayName, syncMemberProfile, uploadAvatar } from "@/services/clubService";
 import { useClub } from "@/services/clubStore";
@@ -121,14 +123,54 @@ export default function Settings() {
     setPaddleSide(myMember?.paddleSide);
   }, [myMember?.birthday, myMember?.paddleSide]);
 
-  const profileDirty =
+  // Boat weight, for balancing dragon boats. Kept apart from the member doc
+  // (which the whole club can read): only you and your coaches see it. Shown
+  // in your app units; null draft means "not edited".
+  const boatUnit: WeightUnit = imperial ? "lb" : "kg";
+  const [boatWeight, setBoatWeight] = useState<PaddlerWeight | null>(null);
+  const [boatWeightDraft, setBoatWeightDraft] = useState<string | null>(null);
+  useEffect(() => {
+    if (!user?.uid) return;
+    let live = true;
+    getMyWeight(user.uid)
+      .then((w) => {
+        if (live) setBoatWeight(w);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [user?.uid]);
+  const savedBoatWeight = boatWeight ? String(Math.round(fromKg(toKg(boatWeight), boatUnit))) : "";
+  const boatWeightText = boatWeightDraft ?? savedBoatWeight;
+  const boatWeightDirty = boatWeightDraft !== null && boatWeightDraft.trim() !== savedBoatWeight;
+
+  const memberProfileDirty =
     !!myMember && (birthday !== myMember.birthday || paddleSide !== myMember.paddleSide);
+  const profileDirty = memberProfileDirty || boatWeightDirty;
 
   const onSaveProfile = async () => {
     if (!user || savingProfile) return;
+    let nextWeight: { weight: number; unit: WeightUnit } | null = null;
+    if (boatWeightDirty && boatWeightText.trim()) {
+      const weight = parseWeight(boatWeightText, boatUnit);
+      if (weight === null) {
+        const { min, max } = WEIGHT_LIMITS[boatUnit];
+        Alert.alert("Check your weight", `Enter a number between ${min} and ${max} ${boatUnit}.`);
+        return;
+      }
+      nextWeight = { weight, unit: boatUnit };
+    }
     setSavingProfile(true);
     try {
-      await syncMemberProfile(user.uid, { birthday, paddleSide });
+      if (boatWeightDirty) {
+        await syncMyWeight(user.uid, nextWeight);
+        setBoatWeight(nextWeight ? { ...nextWeight, updatedAt: new Date().toISOString() } : null);
+        setBoatWeightDraft(null);
+      }
+      if (memberProfileDirty) {
+        await syncMemberProfile(user.uid, { birthday, paddleSide });
+      }
       await loadClubs(user.uid);
       Alert.alert("Saved", "Your paddling profile is updated.");
     } catch (e) {
@@ -389,6 +431,22 @@ export default function Settings() {
                       ))}
                     </View>
                     <Text style={styles.fieldHint}>Helps coaches seat you on the right side.</Text>
+
+                    <Text style={[styles.label, { marginTop: spacing.md }]}>BOAT WEIGHT ({boatUnit.toUpperCase()})</Text>
+                    <TextInput
+                      style={styles.nameInput}
+                      value={boatWeightText}
+                      onChangeText={setBoatWeightDraft}
+                      placeholder={`e.g. ${boatUnit === "lb" ? "165" : "75"}`}
+                      placeholderTextColor={colors.muted}
+                      keyboardType="decimal-pad"
+                      returnKeyType="done"
+                      maxLength={5}
+                      accessibilityLabel={`Boat weight in ${boatUnit}`}
+                    />
+                    <Text style={styles.fieldHint}>
+                      Only you and your coaches can see this. Used to balance dragon boats. Leave blank to remove it.
+                    </Text>
 
                     {showBirthdayPicker && (
                       <>

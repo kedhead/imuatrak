@@ -5,7 +5,8 @@ import { getFirestore, FieldPath, FieldValue, type QueryDocumentSnapshot } from 
 import { getStorage } from "firebase-admin/storage";
 import { setGlobalOptions } from "firebase-functions/v2";
 import { onCall, onRequest, HttpsError } from "firebase-functions/v2/https";
-import { onDocumentCreated, onDocumentDeleted, onDocumentWritten } from "firebase-functions/v2/firestore";
+import { onDocumentCreated, onDocumentDeleted, onDocumentUpdated, onDocumentWritten } from "firebase-functions/v2/firestore";
+import { lineupPushes, type LineupEventSnapshot } from "./lineups";
 import { payPushFor, proofFolder, soldDeltas, staleProof, type OrderSnapshot } from "./payOrders";
 import { weekStart, workoutDeltas, type WorkoutSnapshot } from "./workouts";
 import {
@@ -2882,3 +2883,48 @@ export const onDropInDeleted = onDocumentDeleted("clubs/{clubId}/dropIns/{dropIn
     .set({ count: FieldValue.increment(-1) }, { merge: true })
     .catch(() => undefined);
 });
+
+// ---------------------------------------------------------------------------
+// onLineupPublished — tell paddlers where they're sitting when a coach
+// publishes a lineup (the app sets lineupPublishedAt). Re-publishing only
+// tells the people whose seat changed. Ignores every other event edit.
+// ---------------------------------------------------------------------------
+export const onLineupPublished = onDocumentUpdated(
+  { document: "clubs/{clubId}/events/{eventId}", maxInstances: 5 },
+  async (event) => {
+    const before = event.data?.before.data() as LineupEventSnapshot | undefined;
+    const after = event.data?.after.data() as LineupEventSnapshot | undefined;
+    if (!after?.lineupPublishedAt || after.lineupPublishedAt === before?.lineupPublishedAt) return;
+
+    const when = after.startAt
+      ? new Date(after.startAt).toLocaleDateString("en-US", {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          timeZone: "Pacific/Honolulu",
+        })
+      : "";
+    const pushes = lineupPushes(before, after, when);
+    if (pushes.length === 0) return;
+
+    const db = getFirestore();
+    const { clubId, eventId } = event.params;
+    const messages: ExpoPushMessage[] = [];
+    const owners: string[] = [];
+    for (const p of pushes) {
+      const userSnap = await db.doc(`users/${p.uid}`).get();
+      const tokens = expoTokensFrom(userSnap.data()) ?? (await legacyExpoTokens(db, p.uid));
+      if (tokens.length === 0) continue;
+      messages.push({
+        to: tokens,
+        title: p.title,
+        body: p.body,
+        sound: "default",
+        priority: "high",
+        data: { screen: "event", clubId, eventId },
+      });
+      owners.push(p.uid);
+    }
+    if (messages.length) await sendExpoPush(db, messages, owners);
+  },
+);

@@ -255,6 +255,20 @@ service cloud.firestore {
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["rsvps"]));
         allow delete: if hasClubRole(clubId, ["owner", "admin"]);
 
+        // ── Lineup draft ────────────────────────────────────────────────────
+        // Coaches work on the lineup here; paddlers only see what's been
+        // published to the event's boatAssignments.
+        match /lineup/{docId} {
+          allow read, delete: if hasClubRole(clubId, ["owner", "admin", "coach"]);
+          allow create, update: if hasClubRole(clubId, ["owner", "admin", "coach"])
+            && docId == "draft"
+            && request.resource.data.keys().hasOnly(["boats", "updatedAt", "updatedBy"])
+            && request.resource.data.boats is list
+            && request.resource.data.boats.size() <= 12
+            && request.resource.data.updatedAt is string
+            && request.resource.data.updatedBy == request.auth.uid;
+        }
+
         // ── Sign-up sheets (potlucks, snacks, volunteer jobs) ──────────────
         // Staff manage the items; any member may claim or drop THEIR OWN slot.
         // Claims are a map keyed by uid precisely so these rules can check
@@ -332,6 +346,22 @@ service cloud.firestore {
         return isClubMember(clubId) && (
           getClubMember(clubId).role in ["owner", "admin", "coach"]
           || getClubMember(clubId).get("treasurer", false) == true);
+      }
+
+      // ── Paddler weights ──────────────────────────────────────────────────
+      // Entered by each paddler for dragon-boat balancing. Private: only the
+      // paddler and the club's coaches/admins can read it, and only the
+      // paddler can change it.
+      match /paddlerWeights/{uid} {
+        allow read: if isClubMember(clubId)
+          && (request.auth.uid == uid || hasClubRole(clubId, ["owner", "admin", "coach"]));
+        allow create, update: if isClubMember(clubId) && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(["weight", "unit", "updatedAt"])
+          && request.resource.data.unit in ["lb", "kg"]
+          && request.resource.data.weight is number
+          && request.resource.data.weight >= 20 && request.resource.data.weight <= 450
+          && request.resource.data.updatedAt is string;
+        allow delete: if request.auth != null && request.auth.uid == uid;
       }
 
       match /payMethods/{methodId} {
