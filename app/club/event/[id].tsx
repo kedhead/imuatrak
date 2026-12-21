@@ -67,6 +67,7 @@ import { subscribeEventShares } from "@/services/sharedSessionService";
 import { colors, radii, spacing, type } from "@/ui/theme";
 import { ModalKeyboardView } from "@/ui/ModalKeyboardView";
 import { AutoFillSheet } from "@/ui/lineup/AutoFillSheet";
+import { noteGoodMoment } from "@/services/reviewPrompt";
 import {
   clearEmptyPins,
   lineupIsEmpty,
@@ -401,6 +402,7 @@ function EventDetail({
             try {
               await publishLineup(clubId, eventId, draft.boats, me.uid);
               setDraft(null);
+              void noteGoodMoment({ kind: "lineupPublished" });
               const fresh = await getEvent(clubId, eventId).catch(() => null);
               if (fresh) setEvent(fresh);
             } catch (e) {

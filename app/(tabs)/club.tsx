@@ -1,3 +1,4 @@
+import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Ionicons } from "@expo/vector-icons";
 import DateTimePicker from "@react-native-community/datetimepicker";
 import * as ImagePicker from "expo-image-picker";
@@ -179,13 +180,36 @@ function NoClubScreen() {
 
 // ── Club home (feed + events) ─────────────────────────────────────────────────
 
+/** Show the "Invite your crew" card until the club has this many members. */
+const INVITE_NUDGE_BELOW = 10;
+
 function ClubHomeScreen({ clubId, clubName }: { clubId: string; clubName: string }) {
   const club = useClub((s) => s.club);
   const router = useRouter();
   const role = useClub((s) => s.role);
   const myClubs = useClub((s) => s.myClubs);
+  const memberCount = useClub((s) => s.members.length);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const user = currentUser();
+  // Small clubs get a nudge to share the invite link: word of mouth from a
+  // crew is how most clubs (and paddlers) find the app. Dismissible per club.
+  const inviteKey = `inviteNudgeDismissed.${clubId}`;
+  const [inviteDismissed, setInviteDismissed] = useState(true);
+  useEffect(() => {
+    let live = true;
+    AsyncStorage.getItem(inviteKey)
+      .then((v) => {
+        if (live) setInviteDismissed(v === "1");
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [inviteKey]);
+  const dismissInvite = () => {
+    setInviteDismissed(true);
+    void AsyncStorage.setItem(inviteKey, "1").catch(() => undefined);
+  };
   const [posts, setPosts] = useState<ClubPost[]>([]);
   const [events, setEvents] = useState<ClubEvent[]>([]);
   const [postText, setPostText] = useState("");
@@ -419,6 +443,26 @@ function ClubHomeScreen({ clubId, clubName }: { clubId: string; clubName: string
             <OpenSurveysBanner pending={unansweredSurveys} />
 
             <PayBanner unpaidDues={pay.unpaidDues} toConfirm={pay.toConfirm} />
+
+            {!inviteDismissed && memberCount > 0 && memberCount < INVITE_NUDGE_BELOW && (
+              <Pressable
+                style={styles.inviteNudge}
+                onPress={() => router.push("/club/invite")}
+                accessibilityRole="button"
+                accessibilityLabel="Invite your crew"
+              >
+                <Text style={styles.inviteNudgeEmoji}>🛶</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.inviteNudgeTitle}>Invite your crew</Text>
+                  <Text style={styles.inviteNudgeBody}>
+                    Send your club link to teammates. They join in one tap and see the schedule, lineups and chat.
+                  </Text>
+                </View>
+                <Pressable onPress={dismissInvite} hitSlop={12} accessibilityLabel="Dismiss">
+                  <Ionicons name="close" size={18} color={colors.muted} />
+                </Pressable>
+              </Pressable>
+            )}
 
             {events.length > 0 && (
               <View style={styles.eventsStrip}>
@@ -1165,6 +1209,21 @@ const styles = StyleSheet.create({
   websiteChip: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.card, borderRadius: radii.pill, paddingHorizontal: spacing.md, paddingVertical: spacing.xs, flex: 1 },
   websiteText: { fontSize: 13, color: colors.ocean, fontWeight: "600", flex: 1 },
   eventsStrip: { paddingTop: spacing.md },
+  inviteNudge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: spacing.sm,
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.md,
+    padding: spacing.md,
+    borderRadius: radii.md,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.line,
+  },
+  inviteNudgeEmoji: { fontSize: 26 },
+  inviteNudgeTitle: { fontSize: type.size.md, fontWeight: type.weight.heavy, color: colors.ink },
+  inviteNudgeBody: { fontSize: type.size.sm, color: colors.muted, marginTop: 2 },
   birthdayBanner: {
     marginHorizontal: spacing.lg,
     marginTop: spacing.md,
