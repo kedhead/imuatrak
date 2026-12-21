@@ -453,6 +453,20 @@ function Shell({ children, club, embedded = false }: { children: React.ReactNode
         </div>
       </div>
       {children}
+      {/* A small credit: clubs embed this on their own sites, and it's how
+          visiting paddlers find out where the form came from. */}
+      <p className="muted" style={{ fontSize: 12, textAlign: "center", margin: "24px 0 0" }}>
+        Made with{" "}
+        <a
+          href="https://imuatrak.app/?utm_source=drop-in&utm_medium=referral"
+          target={embedded ? "_blank" : undefined}
+          rel="noopener"
+          style={{ color: "inherit", fontWeight: 700 }}
+        >
+          ImuaTrak
+        </a>
+        , the free paddling club app
+      </p>
     </main>
   );
 }

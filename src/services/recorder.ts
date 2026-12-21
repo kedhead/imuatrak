@@ -25,6 +25,7 @@ import * as location from "./location";
 import * as motion from "./motion";
 import * as storage from "./storage";
 import { syncSession } from "./sync";
+import { noteGoodMoment } from "./reviewPrompt";
 
 export interface LiveStats {
   isRecording: boolean;
@@ -208,6 +209,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     };
 
     await storage.save(session, track);
+    void noteGoodMoment({ kind: "paddle", durationSec: totals.durationSec });
 
     // Best-effort: export to Android Health Connect (no-op on iOS), then push to Firebase.
     void health

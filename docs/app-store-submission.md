@@ -26,7 +26,8 @@ TRACK EVERY PADDLE (FREE)
 RUN YOUR CLUB (FREE)
 • Create or join a club with an invite link or QR code
 • Practice, race and social calendar with RSVPs, guest paddlers and reminders
-• Boat lineups: seat your crew in OC1 to OC6 and dragon boats
+• Boat lineups for OC1 to OC6 and dragon boats. Dragon boats get auto-fill: up to 3 lineups balanced left/right and bow/stern by weight and paddling side. Publish and every paddler gets their seat by push
+• Paddlers' weights stay private: only they and their coaches can see them
 • Sign-up sheets with templates for potlucks, race-day gear and volunteers
 • Surveys for end-of-season feedback, race debriefs and practice times, with an anonymous option
 • Team feed with announcements, posts, polls, likes and comments
@@ -70,7 +71,7 @@ Rules this text follows — keep them when editing:
 - The **subscription paragraph and the two links must stay at the bottom**
   (Guideline 3.1.2).
 
-**Subtitle** (30 chars max): `Outrigger tracker & club app`
+**Subtitle** (30 chars max): `Outrigger & Dragon Boat Club` (see docs/store-listing-promo.md for name and keywords)
 
 **Promotional text** (170 chars max; editable without a new build):
 ```
