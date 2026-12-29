@@ -27,6 +27,42 @@ export interface DropInSettings {
   /** Guests per practice; absent = no limit. */
   maxPerPractice?: number;
   codes: PartnerCode[];
+  /** A "try the club" stretch (say, January) when drop-ins are free. */
+  promo?: DropInPromo;
+}
+
+/**
+ * Practices that start between startAt and endAt are free, no code needed,
+ * and a guest can sign up for several of them on one form. Times are ISO,
+ * set from the admin's local midnight so no club time zone is needed.
+ */
+export interface DropInPromo {
+  title: string;
+  message?: string;
+  startAt: string;
+  endAt: string;
+}
+
+export const PROMO_TITLE_MAX = 60;
+export const PROMO_MESSAGE_MAX = 400;
+/** Most practices one promo sign-up can cover. */
+export const PROMO_MAX_PRACTICES = 20;
+
+const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v));
+
+/** The stored promo, tidied; null when there's none or it's malformed. */
+export function readPromo(raw: unknown): DropInPromo | null {
+  const p = raw as Partial<DropInPromo> | null | undefined;
+  if (!p || typeof p !== "object") return null;
+  const title = typeof p.title === "string" ? p.title.trim().slice(0, PROMO_TITLE_MAX) : "";
+  if (!title || !isIso(p.startAt) || !isIso(p.endAt) || p.endAt <= p.startAt) return null;
+  const message = typeof p.message === "string" ? p.message.trim().slice(0, PROMO_MESSAGE_MAX) : "";
+  return { title, startAt: p.startAt, endAt: p.endAt, ...(message ? { message } : {}) };
+}
+
+/** Is a practice starting at `startAt` free under the promo? */
+export function promoCovers(promo: DropInPromo | null | undefined, startAt: string | undefined): boolean {
+  return !!promo && !!startAt && startAt >= promo.startAt && startAt <= promo.endAt;
 }
 
 export const DROPIN_NAME_MAX = 80;
@@ -65,7 +101,9 @@ export const PAY_METHODS = ["zelle", "venmo", "paypal", "cashapp", "link", "othe
 export type DropInPayMethod = (typeof PAY_METHODS)[number];
 
 export interface DropInInput {
-  eventId: string;
+  /** Legacy single practice; eventIds wins when both are sent. */
+  eventId?: string;
+  eventIds?: string[];
   name: string;
   email?: string;
   phone?: string;
@@ -76,15 +114,38 @@ export interface DropInInput {
   payMethod?: string;
 }
 
-export type InputCheck = { ok: true; value: Required<Pick<DropInInput, "eventId" | "name" | "experience" | "waiverName">> & { email?: string; phone?: string; code?: string; payMethod?: DropInPayMethod } } | { ok: false; message: string };
+export type InputCheck =
+  | {
+      ok: true;
+      value: { eventIds: string[]; name: string; experience: string; waiverName: string } & {
+        email?: string;
+        phone?: string;
+        code?: string;
+        payMethod?: DropInPayMethod;
+      };
+    }
+  | { ok: false; message: string };
+
+/** The practices picked: `eventIds`, or the older single `eventId`. Deduped. */
+export function pickedEventIds(d: Record<string, unknown>): string[] {
+  const list = Array.isArray(d.eventIds) ? d.eventIds : typeof d.eventId === "string" ? [d.eventId] : [];
+  const ids = list
+    .filter((x): x is string => typeof x === "string")
+    .map((x) => x.trim())
+    .filter((x) => x && x.length <= 100 && !x.includes("/"));
+  return [...new Set(ids)];
+}
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-/** Validate and tidy what the guest typed. Fees and codes are checked separately. */
+/**
+ * Validate and tidy what the guest typed. `feeCents` is what these practices
+ * cost (0 when a promo covers them all). Codes are checked separately.
+ */
 export function checkDropInInput(raw: unknown, feeCents: number): InputCheck {
   const d = (raw ?? {}) as Record<string, unknown>;
   const str = (k: string) => (typeof d[k] === "string" ? (d[k] as string).trim() : "");
-  const eventId = str("eventId");
+  const eventIds = pickedEventIds(d);
   const name = str("name").replace(/\s+/g, " ");
   const email = str("email");
   const phone = str("phone");
@@ -93,7 +154,8 @@ export function checkDropInInput(raw: unknown, feeCents: number): InputCheck {
   const code = str("code");
   const payMethod = str("payMethod");
 
-  if (!eventId) return { ok: false, message: "Pick a practice." };
+  if (eventIds.length === 0) return { ok: false, message: "Pick a practice." };
+  if (eventIds.length > PROMO_MAX_PRACTICES) return { ok: false, message: `Pick up to ${PROMO_MAX_PRACTICES} practices.` };
   if (!name) return { ok: false, message: "Enter your name." };
   if (name.length > DROPIN_NAME_MAX) return { ok: false, message: "That name is too long." };
   if (!email && !phone) return { ok: false, message: "Add an email or phone number so the club can reach you." };
@@ -111,7 +173,7 @@ export function checkDropInInput(raw: unknown, feeCents: number): InputCheck {
   return {
     ok: true,
     value: {
-      eventId,
+      eventIds,
       name,
       experience,
       waiverName,

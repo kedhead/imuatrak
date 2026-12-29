@@ -7,6 +7,9 @@ import {
   checkDropInInput,
   normalizeCode,
   openPractices,
+  pickedEventIds,
+  promoCovers,
+  readPromo,
   shortName,
 } from "../../../firebase/functions/src/dropIns";
 
@@ -48,7 +51,7 @@ describe("checkDropInInput", () => {
     const r = checkDropInInput(good, 2000);
     expect(r).toEqual({
       ok: true,
-      value: { eventId: "p1", name: "Jane Doe", email: "jane@example.com", experience: "OC1 for 2 years", waiverName: "Jane Doe", payMethod: "venmo" },
+      value: { eventIds: ["p1"], name: "Jane Doe", email: "jane@example.com", experience: "OC1 for 2 years", waiverName: "Jane Doe", payMethod: "venmo" },
     });
   });
   it("needs a way to reach them", () => {
@@ -128,5 +131,36 @@ describe("drop-in payment screenshot", () => {
     expect(isDropInProofPath("club1", "g2", path)).toBe(false);
     expect(isDropInProofPath("club1", "g1", "clubs/club1/payments/qr.jpg")).toBe(false);
     expect(isDropInProofPath("club1", "g1", undefined)).toBe(false);
+  });
+});
+
+describe("promo periods", () => {
+  const promo = { title: "January try-it month", startAt: "2027-01-01T08:00:00.000Z", endAt: "2027-02-01T07:59:59.999Z" };
+  it("reads a stored promo and rejects broken ones", () => {
+    expect(readPromo(promo)).toEqual(promo);
+    expect(readPromo({ ...promo, message: "  Come try!  " })).toEqual({ ...promo, message: "Come try!" });
+    expect(readPromo({ ...promo, title: "  " })).toBeNull();
+    expect(readPromo({ ...promo, endAt: promo.startAt })).toBeNull();
+    expect(readPromo({ ...promo, startAt: "soon" })).toBeNull();
+    expect(readPromo(undefined)).toBeNull();
+  });
+  it("covers practices inside the dates, any period", () => {
+    expect(promoCovers(promo, "2027-01-03T16:00:00.000Z")).toBe(true);
+    expect(promoCovers(promo, "2027-01-31T16:00:00.000Z")).toBe(true);
+    expect(promoCovers(promo, "2027-02-02T16:00:00.000Z")).toBe(false);
+    expect(promoCovers(promo, "2026-12-30T16:00:00.000Z")).toBe(false);
+    const summer = { title: "Summer intro", startAt: "2027-06-01T07:00:00.000Z", endAt: "2027-06-15T06:59:59.999Z" };
+    expect(promoCovers(summer, "2027-06-10T01:00:00.000Z")).toBe(true);
+    expect(promoCovers(null, "2027-01-03T16:00:00.000Z")).toBe(false);
+  });
+  it("takes several practices, or the older single one", () => {
+    expect(pickedEventIds({ eventIds: ["a", "b", "a", " c "] })).toEqual(["a", "b", "c"]);
+    expect(pickedEventIds({ eventId: "p1" })).toEqual(["p1"]);
+    expect(pickedEventIds({ eventIds: ["x/y", 4, ""] })).toEqual([]);
+  });
+  it("needs no payment method when the practices are free", () => {
+    const free = { eventIds: ["a", "b"], name: "Jane", email: "j@x.co", experience: "", waiverName: "Jane", agreed: true };
+    expect(checkDropInInput(free, 0)).toMatchObject({ ok: true, value: { eventIds: ["a", "b"] } });
+    expect(checkDropInInput(free, 2000)).toMatchObject({ ok: false });
   });
 });

@@ -1,8 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
+import DateTimePicker from "@react-native-community/datetimepicker";
 import * as Clipboard from "expo-clipboard";
 import { useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Alert, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Alert, Platform, Pressable, Share, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import {
   codeState,
@@ -12,6 +13,11 @@ import {
   dropInEmbedCode,
   dropInLink,
   normalizeCode,
+  PROMO_MESSAGE_MAX,
+  PROMO_TITLE_MAX,
+  promoDates,
+  promoRange,
+  promoState,
   type DropInSettings,
   type PartnerCode,
 } from "@/models/dropIns";
@@ -33,6 +39,15 @@ I release [CLUB NAME], its coaches, officers and members from any claims arising
 
 Have the club's own waiver reviewed before using this text.`;
 
+/** The whole of next month: a sensible first guess for a try-it promo. */
+function nextMonth(): { start: Date; end: Date } {
+  const now = new Date();
+  return {
+    start: new Date(now.getFullYear(), now.getMonth() + 1, 1),
+    end: new Date(now.getFullYear(), now.getMonth() + 2, 0),
+  };
+}
+
 /** Club Settings → Drop-in guests. Owners/admins edit; coaches can look. */
 export default function DropInSettingsScreen() {
   const router = useRouter();
@@ -49,6 +64,14 @@ export default function DropInSettingsScreen() {
   const [newLabel, setNewLabel] = useState("");
   const [newMax, setNewMax] = useState("");
   const [saving, setSaving] = useState(false);
+  // Free promo period: any dates the club picks (a January try-it month, a
+  // summer intro, a novice week).
+  const [promoOn, setPromoOn] = useState(false);
+  const [promoTitle, setPromoTitle] = useState("Try-it month");
+  const [promoMessage, setPromoMessage] = useState("");
+  const [promoStart, setPromoStart] = useState(() => nextMonth().start);
+  const [promoEnd, setPromoEnd] = useState(() => nextMonth().end);
+  const [picking, setPicking] = useState<"start" | "end" | null>(null);
 
   const clubId = club?.id;
   useEffect(() => {
@@ -62,6 +85,13 @@ export default function DropInSettingsScreen() {
           setFeeText(String((s.feeCents ?? DEFAULT_DROPIN_SETTINGS.feeCents) / 100));
           setCapText(s.maxPerPractice ? String(s.maxPerPractice) : "");
           setWaiver(s.waiverText ?? "");
+          if (s.promo) {
+            setPromoOn(true);
+            setPromoTitle(s.promo.title);
+            setPromoMessage(s.promo.message ?? "");
+            setPromoStart(new Date(s.promo.startAt));
+            setPromoEnd(new Date(s.promo.endAt));
+          }
         }
         setCodes(s.codes ?? []);
         return s;
@@ -93,10 +123,25 @@ export default function DropInSettingsScreen() {
     const cap = capText ? parseInt(capText, 10) : undefined;
     if (capText && (!cap || cap < 1)) return Alert.alert("Guest limit", "Enter a number, or leave it empty for no limit.");
     if (enabled && !waiver.trim()) return Alert.alert("Waiver", "Add your club's waiver before turning drop-ins on.");
+    const range = promoRange(promoStart, promoEnd);
+    if (promoOn) {
+      if (!promoTitle.trim()) return Alert.alert("Promo", "Give the promo a name, e.g. “January try-it month”.");
+      if (range.endAt <= range.startAt) return Alert.alert("Promo", "The end date must be on or after the start date.");
+    }
+    const promo = promoOn
+      ? { title: promoTitle.trim().slice(0, PROMO_TITLE_MAX), message: promoMessage.trim(), ...range }
+      : undefined;
     setSaving(true);
     try {
-      await saveDropInSettings(club.id, { enabled, feeCents: fee, waiverText: waiver.trim(), maxPerPractice: cap, codes });
-      Alert.alert("Saved", enabled ? "Drop-in sign-ups are open. Share the link with guests." : "Drop-in settings saved.");
+      await saveDropInSettings(club.id, { enabled, feeCents: fee, waiverText: waiver.trim(), maxPerPractice: cap, codes, promo });
+      Alert.alert(
+        "Saved",
+        promo && enabled
+          ? `Practices ${promoDates(promo)} are free on your drop-in page, and guests can pick several at once.`
+          : enabled
+            ? "Drop-in sign-ups are open. Share the link with guests."
+            : "Drop-in settings saved.",
+      );
     } catch (e) {
       Alert.alert("Couldn't save", e instanceof Error ? e.message : "Please try again.");
     } finally {
@@ -178,6 +223,94 @@ export default function DropInSettingsScreen() {
 
           <Text style={styles.label}>Guests per practice (optional)</Text>
           <TextInput style={styles.input} value={capText} onChangeText={(t) => setCapText(t.replace(/\D/g, ""))} keyboardType="number-pad" editable={canEdit} placeholder="No limit" placeholderTextColor={colors.muted} />
+        </GradientCard>
+
+        <GradientCard padded>
+          <View style={styles.switchRow}>
+            <View style={styles.flex}>
+              <Text style={styles.title}>Free promo period</Text>
+              <Text style={styles.help}>
+                Practices in these dates are free on the drop-in page, no code needed, and guests can tick several at
+                once. Use it for a try-it month, a summer intro or a novice week.
+              </Text>
+            </View>
+            <Switch value={promoOn} onValueChange={setPromoOn} disabled={!canEdit} />
+          </View>
+          {promoOn && (
+            <>
+              <Text style={styles.label}>Name</Text>
+              <TextInput
+                style={styles.input}
+                value={promoTitle}
+                onChangeText={(t) => setPromoTitle(t.slice(0, PROMO_TITLE_MAX))}
+                editable={canEdit}
+                placeholder="January try-it month"
+                placeholderTextColor={colors.muted}
+              />
+              <View style={styles.addRow}>
+                <View style={styles.flex}>
+                  <Text style={styles.label}>From</Text>
+                  <Pressable style={styles.dateBtn} onPress={() => canEdit && setPicking("start")}>
+                    <Ionicons name="calendar-outline" size={16} color={colors.ocean} />
+                    <Text style={styles.dateText}>{promoStart.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.flex}>
+                  <Text style={styles.label}>To (included)</Text>
+                  <Pressable style={styles.dateBtn} onPress={() => canEdit && setPicking("end")}>
+                    <Ionicons name="calendar-outline" size={16} color={colors.ocean} />
+                    <Text style={styles.dateText}>{promoEnd.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</Text>
+                  </Pressable>
+                </View>
+              </View>
+              {picking && (
+                <>
+                  <DateTimePicker
+                    value={picking === "start" ? promoStart : promoEnd}
+                    mode="date"
+                    display={Platform.OS === "ios" ? "inline" : "default"}
+                    minimumDate={picking === "end" ? promoStart : undefined}
+                    onChange={(event, date) => {
+                      const which = picking;
+                      if (Platform.OS !== "ios") setPicking(null);
+                      if (event.type === "dismissed" || !date) return;
+                      if (which === "start") {
+                        setPromoStart(date);
+                        if (date > promoEnd) setPromoEnd(date);
+                      } else {
+                        setPromoEnd(date);
+                      }
+                    }}
+                  />
+                  {Platform.OS === "ios" && (
+                    <Button title="Done" gradient="ocean" onPress={() => setPicking(null)} style={{ marginTop: spacing.sm }} />
+                  )}
+                </>
+              )}
+              <Text style={styles.label}>Message for guests (optional)</Text>
+              <TextInput
+                style={[styles.input, styles.promoMsg]}
+                value={promoMessage}
+                onChangeText={(t) => setPromoMessage(t.slice(0, PROMO_MESSAGE_MAX))}
+                editable={canEdit}
+                multiline
+                placeholder="Come try outrigger with us! Every practice this month is free for newcomers."
+                placeholderTextColor={colors.muted}
+              />
+              {(() => {
+                const state = promoState(promoRange(promoStart, promoEnd));
+                return (
+                  <Text style={styles.help}>
+                    {state === "over"
+                      ? "These dates are over: guests won't see the promo. Pick new dates or turn it off."
+                      : state === "upcoming"
+                        ? "Guests see it on the drop-in page now, and its practices show as free."
+                        : "Running now."}
+                  </Text>
+                );
+              })()}
+            </>
+          )}
         </GradientCard>
 
         <GradientCard padded>
@@ -297,4 +430,17 @@ const styles = StyleSheet.create({
   codeOff: { color: colors.muted, textDecorationLine: "line-through" },
   addCode: { gap: spacing.sm, marginTop: spacing.md },
   addRow: { flexDirection: "row", alignItems: "center", gap: spacing.sm },
+  dateBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    borderWidth: 1,
+    borderColor: colors.line,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm + 2,
+  },
+  dateText: { fontSize: type.size.md, color: colors.ink },
+  promoMsg: { minHeight: 80, textAlignVertical: "top" },
 });

@@ -44,6 +44,16 @@ export async function saveDropInSettings(clubId: string, s: DropInSettings): Pro
       ...(typeof c.maxUses === "number" ? { maxUses: c.maxUses } : {}),
       uses: c.uses ?? 0,
     })),
+    ...(s.promo
+      ? {
+          promo: {
+            title: s.promo.title.trim(),
+            startAt: s.promo.startAt,
+            endAt: s.promo.endAt,
+            ...(s.promo.message?.trim() ? { message: s.promo.message.trim() } : {}),
+          },
+        }
+      : {}),
     updatedAt: new Date().toISOString(),
   });
 }
