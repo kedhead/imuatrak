@@ -491,7 +491,17 @@ service cloud.firestore {
       match /settings/dropIns {
         allow read: if canSeeDropIns();
         allow write: if hasClubRole(clubId, ["owner", "admin"])
-          && request.resource.data.keys().hasOnly(["enabled", "feeCents", "waiverText", "maxPerPractice", "codes", "updatedAt"])
+          && request.resource.data.keys().hasOnly(["enabled", "feeCents", "waiverText", "maxPerPractice", "codes", "promo", "updatedAt"])
+          && (!("promo" in request.resource.data) || (
+               request.resource.data.promo is map
+               && request.resource.data.promo.keys().hasOnly(["title", "message", "startAt", "endAt"])
+               && request.resource.data.promo.keys().hasAll(["title", "startAt", "endAt"])
+               && request.resource.data.promo.title is string
+               && request.resource.data.promo.title.size() >= 1 && request.resource.data.promo.title.size() <= 60
+               && (!("message" in request.resource.data.promo)
+                   || (request.resource.data.promo.message is string && request.resource.data.promo.message.size() <= 400))
+               && request.resource.data.promo.startAt is string && request.resource.data.promo.endAt is string
+               && request.resource.data.promo.endAt > request.resource.data.promo.startAt))
           && request.resource.data.enabled is bool
           && request.resource.data.feeCents is int
           && request.resource.data.feeCents >= 0 && request.resource.data.feeCents <= 50000

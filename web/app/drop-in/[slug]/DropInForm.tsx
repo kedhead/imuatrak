@@ -15,7 +15,19 @@ interface Practice {
   meetTime?: string;
   meetLocation?: string;
   spotsLeft?: number;
+  /** Free under the club's promo. */
+  free?: boolean;
 }
+
+interface Promo {
+  title: string;
+  message?: string;
+  startAt: string;
+  endAt: string;
+}
+
+/** Most practices one promo sign-up can cover (matches the server). */
+const MAX_PICKS = 20;
 
 interface PageData {
   club: { id: string; name: string; logoUrl?: string };
@@ -24,11 +36,15 @@ interface PageData {
   hasCodes: boolean;
   payMethods: Pick<PayMethod, "kind" | "handle" | "url" | "qrUrl" | "instructions" | "label" | "requireProof">[];
   practices: Practice[];
+  promo?: Promo;
 }
 
 interface Confirmation {
   eventTitle: string;
   startAt: string;
+  /** Every practice booked (several during a promo). */
+  practices?: { title: string; startAt: string }[];
+  promo?: string;
   feeStatus: "pending" | "waived";
   feeCents: number;
   /** The payment screenshot was stored with the sign-up. */
@@ -58,7 +74,8 @@ function postToParent(msg: Record<string, unknown>) {
 export default function DropInForm({ club, embedded = false }: { club: string; embedded?: boolean }) {
   const [page, setPage] = useState<PageData | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [eventId, setEventId] = useState<string>("");
+  // Several free promo practices, or one paid practice.
+  const [picked, setPicked] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -92,8 +109,28 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
     return () => ro.disconnect();
   }, [embedded]);
 
-  const practice = page?.practices.find((p) => p.id === eventId);
-  const feeDue = !!page && page.feeCents > 0 && !code.trim();
+  const pickedPractices = (page?.practices ?? []).filter((p) => picked.includes(p.id));
+  const practice = pickedPractices[0];
+  const allFree = pickedPractices.length > 0 && pickedPractices.every((p) => p.free);
+  const feeDue = !!page && page.feeCents > 0 && !allFree && !code.trim();
+  const showFee = !!page && page.feeCents > 0 && !allFree;
+  const freeOpen = (page?.practices ?? []).filter((p) => p.free && p.spotsLeft !== 0);
+
+  /**
+   * Free promo practices tick on and off, any number of them. A paid
+   * practice is booked on its own (one fee, one payment), so picking one
+   * replaces the selection, and picking a free one clears a paid pick.
+   */
+  const toggle = (id: string) => {
+    const p = page?.practices.find((x) => x.id === id);
+    if (!p) return;
+    setPicked((prev) => {
+      if (!p.free) return [id];
+      const onlyFree = prev.filter((x) => page?.practices.find((y) => y.id === x)?.free);
+      if (onlyFree.includes(id)) return onlyFree.filter((x) => x !== id);
+      return onlyFree.length >= MAX_PICKS ? onlyFree : [...onlyFree, id];
+    });
+  };
   // The online method they chose (not cash): its details show in the form so
   // they can pay, and attach the screenshot, before signing up.
   const chosen = feeDue && payMethod !== "cash" ? page?.payMethods.find((m) => m.kind === payMethod) : undefined;
@@ -108,7 +145,7 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!eventId) return setError("Pick a practice.");
+    if (picked.length === 0) return setError("Pick a practice.");
     if (feeDue && !payMethod) return setError("Choose how you'll pay the drop-in fee, or enter a partner code.");
     if (needProof && !proof) return setError(`Attach a screenshot of your ${chosen ? payMethodName(chosen as PayMethod) : ""} payment so the club can confirm it.`);
     setSubmitting(true);
@@ -116,7 +153,8 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
       const shot = chosen && proof ? await imageAsBase64(proof, 1600) : undefined;
       const r = await httpsCallable<Record<string, unknown>, Confirmation & { ok: boolean }>(fns(), "submitDropIn")({
         club,
-        eventId,
+        eventIds: picked,
+        eventId: picked[0],
         name,
         email,
         phone,
@@ -152,18 +190,30 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
   if (!page) return <Shell embedded={embedded}><p className="muted">Loading…</p></Shell>;
 
   if (done) {
-    const p = page.practices.find((x) => x.id === eventId);
+    const p = page.practices.find((x) => x.id === picked[0]);
+    const booked = done.practices ?? [{ title: done.eventTitle, startAt: done.startAt }];
     const method = page.payMethods.find((m) => m.kind === payMethod);
     return (
       <Shell club={page.club} embedded={embedded}>
         <div className="card" style={{ borderTop: "4px solid var(--success)" }}>
           <div style={{ fontSize: 36 }}>🤙</div>
-          <h2 style={{ margin: "6px 0" }}>You&apos;re signed up!</h2>
-          <p style={{ margin: 0 }}>
-            <strong>{done.eventTitle}</strong>
-            <br />
-            {when(done.startAt, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}
-          </p>
+          <h2 style={{ margin: "6px 0" }}>You&apos;re signed up{booked.length > 1 ? ` for ${booked.length} practices` : ""}!</h2>
+          {booked.length > 1 ? (
+            <ul style={{ margin: 0, paddingLeft: 18, lineHeight: 1.7 }}>
+              {booked.map((b) => (
+                <li key={b.startAt + b.title}>
+                  <strong>{when(b.startAt, { weekday: "short", month: "short", day: "numeric" })}</strong> ·{" "}
+                  {when(b.startAt, { hour: "numeric", minute: "2-digit" })} · {b.title}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p style={{ margin: 0 }}>
+              <strong>{done.eventTitle}</strong>
+              <br />
+              {when(done.startAt, { weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" })}
+            </p>
+          )}
           {p?.location && <p className="muted" style={{ margin: "6px 0 0" }}>📍 {p.location}</p>}
           {(p?.meetTime || p?.meetLocation) && (
             <p className="muted" style={{ margin: "4px 0 0" }}>Meet {[p.meetTime, p.meetLocation].filter(Boolean).join(" at ")}</p>
@@ -172,7 +222,13 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
 
         <div className="card" style={{ marginTop: 12 }}>
           {done.feeStatus === "waived" ? (
-            <p style={{ margin: 0 }}>{done.feeCents === 0 && code ? "Your partner code worked: no drop-in fee. ✅" : "No drop-in fee. ✅"}</p>
+            <p style={{ margin: 0 }}>
+              {done.promo
+                ? `Free with ${done.promo}. ✅`
+                : done.feeCents === 0 && code
+                  ? "Your partner code worked: no drop-in fee. ✅"
+                  : "No drop-in fee. ✅"}
+            </p>
           ) : payMethod === "cash" ? (
             <p style={{ margin: 0 }}>Bring <strong>{formatMoney(done.feeCents)} cash</strong> to practice.</p>
           ) : done.proofSaved ? (
@@ -205,12 +261,33 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
   return (
     <Shell club={page.club} embedded={embedded}>
       <form onSubmit={submit} style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: 16 }}>
+        {page.promo && <PromoBanner promo={page.promo} />}
         <section className="card">
-          <h2 style={h2}>1 · Pick a practice</h2>
+          <div style={{ display: "flex", alignItems: "baseline", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+            <h2 style={{ ...h2, margin: 0, flex: 1 }}>1 · Pick {freeOpen.length > 0 ? "your practices" : "a practice"}</h2>
+            {freeOpen.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setPicked(freeOpen.slice(0, MAX_PICKS).map((p) => p.id))}
+                style={{ background: "none", border: "none", padding: 0, color: "var(--aqua)", fontWeight: 700, fontSize: 14, cursor: "pointer" }}
+              >
+                Pick all free practices
+              </button>
+            )}
+          </div>
+          {freeOpen.length > 0 && (
+            <p className="muted" style={{ margin: "0 0 10px", fontSize: 13 }}>
+              Tick as many <strong style={{ color: "var(--success)" }}>FREE</strong> practices as you like.
+              {page.practices.some((p) => !p.free) ? " Paid practices are booked one at a time." : ""}
+            </p>
+          )}
           {page.practices.length === 0 ? (
             <p className="muted" style={{ margin: 0 }}>No practices are scheduled in the next two months. Check back soon!</p>
           ) : (
-            <PracticePicker practices={page.practices} selected={eventId} onSelect={setEventId} />
+            <PracticePicker practices={page.practices} selected={picked} onSelect={toggle} />
+          )}
+          {picked.length > 1 && (
+            <p style={{ margin: "10px 0 0", fontSize: 14, fontWeight: 700 }}>✅ {picked.length} practices picked</p>
           )}
         </section>
 
@@ -237,7 +314,7 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
           <input style={inp} maxLength={80} placeholder="Type your full name to sign" value={waiverName} onChange={(e) => setWaiverName(e.target.value)} />
         </section>
 
-        {page.feeCents > 0 && (
+        {showFee && (
           <section className="card" style={{ display: "grid", gap: 10 }}>
             <h2 style={h2}>4 · Drop-in fee: {formatMoney(page.feeCents)}</h2>
             {page.hasCodes && (
@@ -306,7 +383,15 @@ export default function DropInForm({ club, embedded = false }: { club: string; e
 
         {error && <div className="card" style={{ borderLeft: "4px solid var(--danger)" }}>{error}</div>}
         <button type="submit" className="btn" disabled={submitting || page.practices.length === 0} style={{ fontSize: 16, padding: "14px 18px", opacity: submitting ? 0.6 : 1 }}>
-          {submitting ? (proof && chosen ? "Uploading & signing up…" : "Signing up…") : practice ? `Sign up for ${when(practice.startAt, { weekday: "short", month: "short", day: "numeric" })}` : "Sign up"}
+          {submitting
+            ? proof && chosen
+              ? "Uploading & signing up…"
+              : "Signing up…"
+            : picked.length > 1
+              ? `Sign up for ${picked.length} practices`
+              : practice
+                ? `Sign up for ${when(practice.startAt, { weekday: "short", month: "short", day: "numeric" })}`
+                : "Sign up"}
         </button>
         <p className="muted" style={{ fontSize: 12, textAlign: "center", margin: 0 }}>
           Your details go only to {page.club.name}&apos;s coaches and treasurer.
@@ -344,7 +429,7 @@ function PayDetails({ method, cents, memo }: { method: GuestPayMethod; cents: nu
  * Practices one week per page. Swipe sideways on a phone (native scroll
  * snapping), or use the arrows; a single week shows as a plain list.
  */
-function PracticePicker({ practices, selected, onSelect }: { practices: Practice[]; selected: string; onSelect: (id: string) => void }) {
+function PracticePicker({ practices, selected, onSelect }: { practices: Practice[]; selected: string[]; onSelect: (id: string) => void }) {
   const weeks = useMemo(() => groupByWeek(practices), [practices]);
   const track = useRef<HTMLDivElement>(null);
   const [index, setIndex] = useState(0);
@@ -363,7 +448,7 @@ function PracticePicker({ practices, selected, onSelect }: { practices: Practice
   };
 
   if (weeks.length <= 1) {
-    return <div style={{ display: "grid", gap: 8 }}>{practices.map((p) => <PracticeRow key={p.id} p={p} on={selected === p.id} onSelect={onSelect} />)}</div>;
+    return <div style={{ display: "grid", gap: 8 }}>{practices.map((p) => <PracticeRow key={p.id} p={p} on={selected.includes(p.id)} onSelect={onSelect} />)}</div>;
   }
 
   const week = weeks[index] ?? weeks[0]!;
@@ -388,14 +473,14 @@ function PracticePicker({ practices, selected, onSelect }: { practices: Practice
       <div ref={track} onScroll={onScroll} className="dropin-weeks" style={{ display: "flex", overflowX: "auto", scrollSnapType: "x mandatory", scrollbarWidth: "none", overscrollBehaviorX: "contain" }}>
         {weeks.map((w) => (
           <div key={w.start} style={{ flex: "0 0 100%", scrollSnapAlign: "start", display: "grid", gap: 8, alignContent: "start" }}>
-            {w.items.map((p) => <PracticeRow key={p.id} p={p} on={selected === p.id} onSelect={onSelect} />)}
+            {w.items.map((p) => <PracticeRow key={p.id} p={p} on={selected.includes(p.id)} onSelect={onSelect} />)}
           </div>
         ))}
       </div>
 
       <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 6, marginTop: 12, flexWrap: "wrap" }}>
         {weeks.map((w, i) => {
-          const picked = w.items.some((p) => p.id === selected);
+          const picked = w.items.some((p) => selected.includes(p.id));
           return (
             <button
               key={w.start}
@@ -424,7 +509,8 @@ function PracticeRow({ p, on, onSelect }: { p: Practice; on: boolean; onSelect: 
         border: `2px solid ${on ? "var(--aqua)" : "var(--line)"}`, opacity: full ? 0.5 : 1,
       }}
     >
-      <input type="radio" name="practice" value={p.id} disabled={full} checked={on} onChange={() => onSelect(p.id)} style={{ marginTop: 4 }} />
+      {/* Free promo practices are checkboxes (pick several); paid ones are radios. */}
+      <input type={p.free ? "checkbox" : "radio"} name="practice" value={p.id} disabled={full} checked={on} onChange={() => onSelect(p.id)} style={{ marginTop: 4 }} />
       <span style={{ flex: 1 }}>
         <strong>{when(p.startAt, { weekday: "short", month: "short", day: "numeric" })}</strong> · {when(p.startAt, { hour: "numeric", minute: "2-digit" })}
         <br />
@@ -434,10 +520,35 @@ function PracticeRow({ p, on, onSelect }: { p: Practice; on: boolean; onSelect: 
           {p.meetTime ? ` · meet ${p.meetTime}` : ""}
         </span>
       </span>
+      {p.free && (
+        <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.6, color: "#fff", background: "var(--success)", borderRadius: 999, padding: "2px 8px", alignSelf: "center" }}>
+          FREE
+        </span>
+      )}
       {typeof p.spotsLeft === "number" && (
         <span className="muted" style={{ fontSize: 12, whiteSpace: "nowrap" }}>{full ? "Full" : `${p.spotsLeft} spot${p.spotsLeft === 1 ? "" : "s"} left`}</span>
       )}
     </label>
+  );
+}
+
+/** The club's promo: name, dates and their message. */
+function PromoBanner({ promo }: { promo: Promo }) {
+  const fmt = (iso: string) => when(iso, { month: "short", day: "numeric" });
+  const upcoming = new Date().toISOString() < promo.startAt;
+  return (
+    <section
+      className="card"
+      style={{ borderTop: "4px solid var(--success)", background: "linear-gradient(180deg, rgba(34,197,94,0.10), transparent 70%), var(--card)" }}
+    >
+      <div style={{ fontSize: 12, fontWeight: 800, letterSpacing: 1.2, color: "var(--success)" }}>
+        🎉 {upcoming ? "COMING UP" : "FREE TO TRY"} · {fmt(promo.startAt)} – {fmt(promo.endAt)}
+      </div>
+      <h2 style={{ margin: "4px 0 6px", fontSize: 20, fontWeight: 800 }}>{promo.title}</h2>
+      <p style={{ margin: 0, whiteSpace: "pre-wrap" }}>
+        {promo.message || "Practices in these dates are free for new paddlers. Pick as many as you like below."}
+      </p>
+    </section>
   );
 }
 

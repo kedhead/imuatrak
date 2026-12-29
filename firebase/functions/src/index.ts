@@ -20,6 +20,10 @@ import {
   dropInProofPath,
   isDropInProofPath,
   methodNeedsProof,
+  pickedEventIds,
+  promoCovers,
+  readPromo,
+  PROMO_MAX_PRACTICES,
 } from "./dropIns";
 import { chunkPushMessages } from "./pushChunks";
 import {
@@ -2642,6 +2646,7 @@ async function dropInSettingsFor(
     waiverText: typeof s.waiverText === "string" ? s.waiverText : "",
     ...(Number.isInteger(s.maxPerPractice) && s.maxPerPractice! > 0 ? { maxPerPractice: s.maxPerPractice } : {}),
     codes: Array.isArray(s.codes) ? s.codes : [],
+    ...(readPromo(s.promo) ? { promo: readPromo(s.promo)! } : {}),
   };
 }
 
@@ -2699,6 +2704,8 @@ export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
     feeCents: settings.feeCents,
     waiverText: settings.waiverText,
     hasCodes: settings.codes.length > 0,
+    // Shown while it's running or coming up; gone once it's over.
+    ...(settings.promo && settings.promo.endAt > now.toISOString() ? { promo: settings.promo } : {}),
     payMethods: methods,
     practices: practices.map((p, i) => {
       const taken = (counts[i]?.data() as { count?: number } | undefined)?.count ?? 0;
@@ -2711,12 +2718,17 @@ export const getDropInPage = onCall({ maxInstances: 5 }, async (request) => {
         ...(p.meetTime ? { meetTime: p.meetTime } : {}),
         ...(p.meetLocation ? { meetLocation: p.meetLocation } : {}),
         ...(settings.maxPerPractice ? { spotsLeft: Math.max(0, settings.maxPerPractice - taken) } : {}),
+        ...(promoCovers(settings.promo, p.startAt) ? { free: true } : {}),
       };
     }),
   };
 });
 
-/** A guest's sign-up. Confirmed straight away; staff are notified. */
+/**
+ * A guest's sign-up, for one practice or (during a promo) several free ones.
+ * Each practice gets its own drop-in doc, so coach lists, caps and removals
+ * work as before. Confirmed straight away; staff get one push.
+ */
 export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
   const data = (request.data ?? {}) as Record<string, unknown>;
   // Honeypot: a hidden field people never fill. Bots do; tell them it worked.
@@ -2729,15 +2741,29 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
   const settings = await dropInSettingsFor(db, club.id);
   if (!settings) throw new HttpsError("failed-precondition", "This club isn't taking drop-in sign-ups right now.");
 
-  const input = checkDropInInput(data, settings.feeCents);
+  // Which practices the promo makes free decides whether a fee is owed, so
+  // look at them before checking the rest of the form.
+  const ids = pickedEventIds(data).slice(0, PROMO_MAX_PRACTICES);
+  const peek = ids.length ? await db.getAll(...ids.map((id) => db.doc(`clubs/${club.id}/events/${id}`))) : [];
+  const allFree =
+    peek.length > 0 &&
+    peek.every((s) => promoCovers(settings.promo, (s.data() as { startAt?: string } | undefined)?.startAt));
+  if (ids.length > 1 && !allFree) {
+    throw new HttpsError("invalid-argument", "Only free promo practices can be booked together. Sign up for paid practices one at a time.");
+  }
+  const feeCents = allFree ? 0 : settings.feeCents;
+
+  const input = checkDropInInput(data, feeCents);
   if (!input.ok) throw new HttpsError("invalid-argument", input.message);
   const v = input.value;
+  // Promo practices need no code: don't spend a use of one.
+  const code = allFree ? undefined : v.code;
 
   // Payment screenshot: required when the guest pays a fee by a method that
   // asks for one (Zelle by default). A partner code clears payMethod above.
   const proofCheck = checkProof(data.proof);
   if (!proofCheck.ok) throw new HttpsError("invalid-argument", proofCheck.message);
-  const paysOnline = !!v.payMethod && v.payMethod !== "cash";
+  const paysOnline = !allFree && !!v.payMethod && v.payMethod !== "cash";
   const proof = paysOnline ? proofCheck.proof : null;
   if (paysOnline && !proof) {
     const methods = await db.collection(`clubs/${club.id}/payMethods`).where("kind", "==", v.payMethod).get();
@@ -2746,27 +2772,43 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
     }
   }
 
-  const eventRef = db.doc(`clubs/${club.id}/events/${v.eventId}`);
-  const countRef = db.doc(`clubs/${club.id}/dropInCounts/${v.eventId}`);
-  const dropInRef = db.collection(`clubs/${club.id}/dropIns`).doc();
+  const eventRefs = v.eventIds.map((id) => db.doc(`clubs/${club.id}/events/${id}`));
+  const countRefs = v.eventIds.map((id) => db.doc(`clubs/${club.id}/dropInCounts/${id}`));
+  const dropInRefs = v.eventIds.map(() => db.collection(`clubs/${club.id}/dropIns`).doc());
   const now = new Date();
+  type Booked = { eventId: string; title: string; startAt: string };
 
   const result = await db.runTransaction(async (tx) => {
-    const [eventSnap, countSnap, settingsSnap] = await Promise.all([tx.get(eventRef), tx.get(countRef), tx.get(settingsRef)]);
-    const ev = eventSnap.data() as { title?: string; type?: string; startAt?: string; endAt?: string } | undefined;
-    if (!ev || openPractices([ev], now).length === 0) {
-      throw new HttpsError("failed-precondition", "That practice isn't open for drop-ins any more. Pick another one.");
-    }
-    const taken = (countSnap.data() as { count?: number } | undefined)?.count ?? 0;
-    if (settings.maxPerPractice && taken >= settings.maxPerPractice) {
-      throw new HttpsError("resource-exhausted", "That practice is full for drop-ins. Pick another one.");
-    }
+    const [eventSnaps, countSnaps, settingsSnap] = await Promise.all([
+      tx.getAll(...eventRefs),
+      tx.getAll(...countRefs),
+      tx.get(settingsRef),
+    ]);
+    const booked: Booked[] = [];
+    eventSnaps.forEach((snap, i) => {
+      const ev = snap.data() as { title?: string; type?: string; startAt?: string; endAt?: string } | undefined;
+      const label = ev?.title ?? "A practice";
+      if (!ev || openPractices([ev], now).length === 0) {
+        throw new HttpsError("failed-precondition", `${label} isn't open for drop-ins any more. Pick another one.`);
+      }
+      if (allFree && !promoCovers(settings.promo, ev.startAt)) {
+        throw new HttpsError("failed-precondition", "The promo has changed. Refresh the page and pick again.");
+      }
+      const taken = (countSnaps[i]!.data() as { count?: number } | undefined)?.count ?? 0;
+      if (settings.maxPerPractice && taken >= settings.maxPerPractice) {
+        const when = ev.startAt
+          ? new Date(ev.startAt).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "Pacific/Honolulu" })
+          : "";
+        throw new HttpsError("resource-exhausted", `${label}${when ? ` (${when})` : ""} is full for drop-ins. Untick it and try again.`);
+      }
+      booked.push({ eventId: v.eventIds[i]!, title: ev.title ?? "Practice", startAt: ev.startAt ?? "" });
+    });
 
     // Re-read codes inside the transaction so use limits can't be overrun.
     const codes = ((settingsSnap.data() as { codes?: DropInSettings["codes"] } | undefined)?.codes ?? []).slice();
     let waivedBy: { code: string; label?: string } | null = null;
-    if (v.code) {
-      const check = checkCode(codes, v.code, now);
+    if (code) {
+      const check = checkCode(codes, code, now);
       if (!check.ok) throw new HttpsError("invalid-argument", CODE_MESSAGES[check.reason]);
       const c = codes[check.index]!;
       codes[check.index] = { ...c, uses: (c.uses ?? 0) + 1 };
@@ -2774,35 +2816,40 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
       tx.update(settingsRef, { codes });
     }
 
-    const feeStatus = waivedBy || settings.feeCents === 0 ? "waived" : "pending";
-    tx.set(dropInRef, {
-      eventId: v.eventId,
-      eventTitle: ev.title ?? "Practice",
-      eventStartAt: ev.startAt,
-      name: v.name,
-      ...(v.email ? { email: v.email } : {}),
-      ...(v.phone ? { phone: v.phone } : {}),
-      experience: v.experience,
-      waiverName: v.waiverName,
-      waiverAgreedAt: now.toISOString(),
-      // The exact text they agreed to, in case the club edits it later.
-      waiverText: settings.waiverText.slice(0, 8000),
-      feeCents: feeStatus === "waived" ? 0 : settings.feeCents,
-      feeStatus,
-      ...(v.payMethod ? { payMethod: v.payMethod } : {}),
-      ...(waivedBy ? { code: waivedBy.code, ...(waivedBy.label ? { codeLabel: waivedBy.label } : {}) } : {}),
-      createdAt: now.toISOString(),
+    const feeStatus = waivedBy || feeCents === 0 ? "waived" : "pending";
+    booked.forEach((b, i) => {
+      tx.set(dropInRefs[i]!, {
+        eventId: b.eventId,
+        eventTitle: b.title,
+        eventStartAt: b.startAt,
+        name: v.name,
+        ...(v.email ? { email: v.email } : {}),
+        ...(v.phone ? { phone: v.phone } : {}),
+        experience: v.experience,
+        waiverName: v.waiverName,
+        waiverAgreedAt: now.toISOString(),
+        // The exact text they agreed to, in case the club edits it later.
+        waiverText: settings.waiverText.slice(0, 8000),
+        feeCents: feeStatus === "waived" ? 0 : feeCents,
+        feeStatus,
+        ...(!allFree && v.payMethod ? { payMethod: v.payMethod } : {}),
+        ...(waivedBy ? { code: waivedBy.code, ...(waivedBy.label ? { codeLabel: waivedBy.label } : {}) } : {}),
+        ...(allFree && settings.promo ? { promo: settings.promo.title } : {}),
+        createdAt: now.toISOString(),
+      });
+      tx.set(countRefs[i]!, { count: FieldValue.increment(1) }, { merge: true });
     });
-    tx.set(countRef, { count: FieldValue.increment(1) }, { merge: true });
-    return { eventTitle: ev.title ?? "Practice", startAt: ev.startAt ?? "", feeStatus, waivedBy };
+    return { booked, feeStatus, waivedBy };
   });
 
   // Store the screenshot now the sign-up stands. If it fails the sign-up
-  // still counts; the guest is told to send it to the club instead.
+  // still counts; the guest is told to send it to the club instead. (Paid
+  // sign-ups are always a single practice.)
   let proofSaved = false;
+  const firstRef = dropInRefs[0]!;
   if (proof && result.feeStatus === "pending") {
     try {
-      const path = dropInProofPath(club.id, dropInRef.id, proof.ext);
+      const path = dropInProofPath(club.id, firstRef.id, proof.ext);
       const token = crypto.randomUUID();
       const bucket = getStorage().bucket();
       await bucket.file(path).save(Buffer.from(proof.base64, "base64"), {
@@ -2812,14 +2859,14 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
       const proofUrl =
         `https://firebasestorage.googleapis.com/v0/b/${bucket.name}/o/` +
         `${encodeURIComponent(path)}?alt=media&token=${token}`;
-      await dropInRef.update({ proofUrl, proofPath: path });
+      await firstRef.update({ proofUrl, proofPath: path });
       proofSaved = true;
     } catch (e) {
       console.error("drop-in screenshot upload failed", e);
     }
   }
 
-  // Let the coaches and treasurer know. Best-effort: the sign-up already stands.
+  // Let the coaches and treasurer know, once. Best-effort: the sign-up stands.
   try {
     const members = db.collection(`clubs/${club.id}/members`);
     const [staff, treasurers] = await Promise.all([
@@ -2827,18 +2874,21 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
       members.where("treasurer", "==", true).get(),
     ]);
     const uids = [...new Set([...staff.docs, ...treasurers.docs].map((d) => d.id))];
-    const when = new Date(result.startAt).toLocaleDateString("en-US", {
-      weekday: "short",
-      month: "short",
-      day: "numeric",
-      timeZone: "Pacific/Honolulu",
-    });
+    const day = (iso: string) =>
+      new Date(iso).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "Pacific/Honolulu" });
+    const first = result.booked[0]!;
+    const what =
+      result.booked.length === 1
+        ? `${first.title} (${day(first.startAt)})`
+        : `${result.booked.length} practices from ${day(first.startAt)}`;
     const fee =
-      result.feeStatus === "waived"
-        ? result.waivedBy
-          ? ` · code ${result.waivedBy.code}`
-          : ""
-        : ` · $${(settings.feeCents / 100).toFixed(settings.feeCents % 100 ? 2 : 0)} ${v.payMethod === "cash" ? "cash at practice" : "to confirm"}${proofSaved ? " 📎" : ""}`;
+      allFree && settings.promo
+        ? ` · ${settings.promo.title}`
+        : result.feeStatus === "waived"
+          ? result.waivedBy
+            ? ` · code ${result.waivedBy.code}`
+            : ""
+          : ` · $${(feeCents / 100).toFixed(feeCents % 100 ? 2 : 0)} ${v.payMethod === "cash" ? "cash at practice" : "to confirm"}${proofSaved ? " 📎" : ""}`;
     const messages: ExpoPushMessage[] = [];
     const owners: string[] = [];
     for (const uid of uids) {
@@ -2848,10 +2898,10 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
       messages.push({
         to: tokens,
         title: "🛶 New drop-in",
-        body: `${shortName(v.name)} for ${result.eventTitle} (${when})${fee}`,
+        body: `${shortName(v.name)} for ${what}${fee}`,
         sound: "default",
         priority: "high",
-        data: { screen: "event", clubId: club.id, eventId: v.eventId },
+        data: { screen: "event", clubId: club.id, eventId: first.eventId },
       });
       owners.push(uid);
     }
@@ -2860,12 +2910,15 @@ export const submitDropIn = onCall({ maxInstances: 3 }, async (request) => {
     console.error("drop-in push failed", e);
   }
 
+  const first = result.booked[0]!;
   return {
     ok: true,
-    eventTitle: result.eventTitle,
-    startAt: result.startAt,
+    eventTitle: first.title,
+    startAt: first.startAt,
+    practices: result.booked.map((b) => ({ title: b.title, startAt: b.startAt })),
     feeStatus: result.feeStatus,
-    feeCents: result.feeStatus === "waived" ? 0 : settings.feeCents,
+    feeCents: result.feeStatus === "waived" ? 0 : feeCents,
+    ...(allFree && settings.promo ? { promo: settings.promo.title } : {}),
     proofSaved,
   };
 });
